@@ -1,0 +1,678 @@
+/**
+ * @license
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+import React, { useState, useEffect } from 'react';
+import {
+  Task,
+  Priority,
+  TaskCategory,
+  SubTask,
+  KUWAIT_EDUCATIONAL_DISTRICTS,
+  SCHOOL_STAGES,
+  SchoolItem,
+  SchoolStageType,
+  UserProfile,
+} from '../types.ts';
+import { X, Plus, Trash2, Calendar, Tag, AlertCircle, School, Building, Check, Sparkles, UserPlus, UserCheck, Shield } from 'lucide-react';
+import { getSchools, addSchool, getUsers, addUserProfile } from '../utils/storage.ts';
+
+interface TaskModalProps {
+  isOpen: boolean;
+  onClose: () => void;
+  activeUserId: string;
+  users?: UserProfile[];
+  taskToEdit?: Task;
+  onSave: (task: Omit<Task, 'id' | 'createdAt'> | Task) => void;
+  onUserCreated?: () => void;
+}
+
+export const TaskModal: React.FC<TaskModalProps> = ({
+  isOpen,
+  onClose,
+  activeUserId,
+  users: passedUsers,
+  taskToEdit,
+  onSave,
+  onUserCreated,
+}) => {
+  const [title, setTitle] = useState('');
+  const [description, setDescription] = useState('');
+  const [category, setCategory] = useState<TaskCategory>('المدارس');
+  const [priority, setPriority] = useState<Priority>('medium');
+  const [dueDate, setDueDate] = useState('');
+  const [notes, setNotes] = useState('');
+  const [subtasks, setSubtasks] = useState<SubTask[]>([]);
+  const [newSubtaskTitle, setNewSubtaskTitle] = useState('');
+
+  // User Assignment & Inline User Creation
+  const [allUsers, setAllUsers] = useState<UserProfile[]>([]);
+  const [assignedUserId, setAssignedUserId] = useState(activeUserId);
+  const [isCreatingUser, setIsCreatingUser] = useState(false);
+  const [newUserName, setNewUserName] = useState('');
+  const [newUserJob, setNewUserJob] = useState('');
+  const [newUserDept, setNewUserDept] = useState('قطاع المدارس والتعليم العام');
+  const [userCreatedSuccess, setUserCreatedSuccess] = useState(false);
+
+  // Schools state
+  const [schoolsList, setSchoolsList] = useState<SchoolItem[]>([]);
+  const [selectedStage, setSelectedStage] = useState<SchoolStageType>('متوسط');
+  const [schoolName, setSchoolName] = useState('');
+  const [educationalDistrict, setEducationalDistrict] = useState<string>('منطقة العاصمة التعليمية');
+  const [inlineNewSchoolName, setInlineNewSchoolName] = useState('');
+  const [showAddSuccess, setShowAddSuccess] = useState(false);
+
+  useEffect(() => {
+    if (isOpen) {
+      setSchoolsList(getSchools());
+      const loadedUsers = passedUsers && passedUsers.length > 0 ? passedUsers : getUsers();
+      setAllUsers(loadedUsers);
+      setAssignedUserId(taskToEdit ? taskToEdit.userId : activeUserId);
+    }
+  }, [isOpen, passedUsers, taskToEdit, activeUserId]);
+
+  useEffect(() => {
+    if (taskToEdit) {
+      setTitle(taskToEdit.title);
+      setDescription(taskToEdit.description || '');
+      setCategory(taskToEdit.category);
+      setPriority(taskToEdit.priority);
+      setDueDate(taskToEdit.dueDate);
+      setNotes(taskToEdit.notes || '');
+      setSubtasks(taskToEdit.subtasks || []);
+      setSchoolName(taskToEdit.schoolName || '');
+      setEducationalDistrict(taskToEdit.educationalDistrict || 'منطقة العاصمة التعليمية');
+      if (taskToEdit.schoolStage && (['رياض أطفال', 'ابتدائي', 'متوسط', 'ثانوي'] as SchoolStageType[]).includes(taskToEdit.schoolStage as SchoolStageType)) {
+        setSelectedStage(taskToEdit.schoolStage as SchoolStageType);
+      }
+    } else {
+      // Defaults for new task
+      setTitle('');
+      setDescription('');
+      setCategory('المدارس');
+      setPriority('medium');
+      // Default due date: tomorrow
+      const tomorrow = new Date();
+      tomorrow.setDate(tomorrow.getDate() + 1);
+      setDueDate(tomorrow.toISOString().split('T')[0]);
+      setNotes('');
+      setSubtasks([]);
+      setSchoolName('');
+      setEducationalDistrict('منطقة العاصمة التعليمية');
+      setSelectedStage('متوسط');
+    }
+  }, [taskToEdit, isOpen]);
+
+  if (!isOpen) return null;
+
+  const handleAddSubtask = () => {
+    if (!newSubtaskTitle.trim()) return;
+    setSubtasks([
+      ...subtasks,
+      {
+        id: `sub_${Date.now()}`,
+        title: newSubtaskTitle.trim(),
+        completed: false,
+      },
+    ]);
+    setNewSubtaskTitle('');
+  };
+
+  const handleRemoveSubtask = (id: string) => {
+    setSubtasks(subtasks.filter((s) => s.id !== id));
+  };
+
+  const handleSubmit = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!title.trim() || !dueDate) return;
+
+    if (taskToEdit) {
+      onSave({
+        ...taskToEdit,
+        userId: assignedUserId || taskToEdit.userId,
+        title: title.trim(),
+        description: description.trim(),
+        category,
+        priority,
+        dueDate,
+        schoolName: schoolName.trim() || undefined,
+        educationalDistrict: schoolName.trim() ? educationalDistrict : undefined,
+        schoolStage: schoolName.trim() ? selectedStage : undefined,
+        notes: notes.trim(),
+        subtasks,
+      });
+    } else {
+      onSave({
+        userId: assignedUserId || activeUserId,
+        title: title.trim(),
+        description: description.trim(),
+        category,
+        priority,
+        dueDate,
+        status: 'in_progress',
+        schoolName: schoolName.trim() || undefined,
+        educationalDistrict: schoolName.trim() ? educationalDistrict : undefined,
+        schoolStage: schoolName.trim() ? selectedStage : undefined,
+        notes: notes.trim(),
+        subtasks,
+      });
+    }
+    onClose();
+  };
+
+  const categories: TaskCategory[] = ['المدارس', 'مراسلات', 'تقارير', 'اجتماعات', 'مشاريع', 'متابعة', 'أخرى'];
+
+  const popularKuwaitSchools = [
+    'مدرسة مشعان الخضير المشعان المتوسطة',
+    'ثانوية الروضة للبنات',
+    'ثانوية صالح الرويح للبنين',
+    'ثانوية كيفان للبنين',
+    'مدرسة أم المرادم الابتدائية',
+    'مدرسة دسمان النموذجية',
+    'ثانوية الفروانية للبنات',
+    'مدرسة كاظمة المتوسطة',
+    'ثانوية صباح السالم للبنين',
+    'مدرسة سعد بن أبي وقاص الابتدائية',
+  ];
+
+  const handleInlineCreateUser = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!newUserName.trim() || !newUserJob.trim()) return;
+    const generatedCivId = `29${Math.floor(1000000000 + Math.random() * 9000000000)}`;
+    const created = addUserProfile({
+      name: newUserName.trim(),
+      jobTitle: newUserJob.trim(),
+      department: newUserDept.trim() || 'قطاع المدارس والتعليم العام',
+      civilId: generatedCivId,
+      employeeNumber: generatedCivId,
+      avatarColor: 'bg-emerald-600',
+      email: `${newUserName.trim().replace(/\s+/g, '.')}@moe.edu.kw`,
+      phone: '+965 9000 0000',
+      joinDate: new Date().toISOString().split('T')[0],
+      pin: '1234',
+    });
+    const refreshed = getUsers();
+    setAllUsers(refreshed);
+    setAssignedUserId(created.id);
+    setIsCreatingUser(false);
+    setNewUserName('');
+    setNewUserJob('');
+    setUserCreatedSuccess(true);
+    setTimeout(() => setUserCreatedSuccess(false), 3000);
+    if (onUserCreated) onUserCreated();
+  };
+
+  const schoolRoleSuggestions = [
+    'موجه فني للمدارس',
+    'مدير مدرسة',
+    'منسق شؤون تعليمية',
+    'مهندس صيانة مدارس',
+    'مشرف رياض أطفال',
+  ];
+
+  return (
+    <div className="fixed inset-0 z-50 bg-black/60 backdrop-blur-sm flex items-center justify-center p-4">
+      <div className="bg-white dark:bg-slate-900 w-full max-w-lg rounded-3xl border border-slate-200 dark:border-slate-800 shadow-2xl overflow-hidden animate-in fade-in zoom-in-95 duration-150">
+        <div className="p-4 sm:p-5 border-b border-slate-100 dark:border-slate-800 flex items-center justify-between">
+          <div>
+            <h3 className="text-base font-bold text-slate-900 dark:text-white">
+              {taskToEdit ? 'تعديل مهمة العمل' : 'إضافة مهمة عمل جديدة'}
+            </h3>
+            <p className="text-xs text-slate-500 dark:text-slate-400">
+              حدد التفاصيل والمستخدم المكلف والمدرسة المعنية
+            </p>
+          </div>
+          <button
+            onClick={onClose}
+            className="p-1.5 rounded-lg text-slate-400 hover:text-slate-600 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors cursor-pointer"
+          >
+            <X className="w-4 h-4" />
+          </button>
+        </div>
+
+        <form onSubmit={handleSubmit} className="p-4 sm:p-5 max-h-[75vh] overflow-y-auto space-y-3.5">
+          {/* اختيار أو إنشاء اسم المستخدم لإضافة مهام المدارس */}
+          <div className="p-3.5 rounded-2xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700 space-y-2.5">
+            <div className="flex items-center justify-between">
+              <label className="text-xs font-bold text-slate-800 dark:text-slate-200 flex items-center gap-1.5">
+                <UserCheck className="w-4 h-4 text-emerald-600" />
+                المستخدم / الموظف المكلف بالمهمة:
+              </label>
+              <button
+                type="button"
+                onClick={() => setIsCreatingUser(!isCreatingUser)}
+                className="text-[11px] font-bold text-emerald-600 dark:text-emerald-400 hover:underline flex items-center gap-1 cursor-pointer"
+              >
+                <UserPlus className="w-3.5 h-3.5" />
+                {isCreatingUser ? 'إلغاء' : '+ إنشاء اسم مستخدم جديد'}
+              </button>
+            </div>
+
+            {!isCreatingUser ? (
+              <div className="space-y-1">
+                <select
+                  value={assignedUserId}
+                  onChange={(e) => setAssignedUserId(e.target.value)}
+                  className="w-full px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-xs font-medium text-slate-900 dark:text-white focus:ring-2 focus:ring-emerald-500/40 focus:outline-none"
+                >
+                  {allUsers.map((u) => (
+                    <option key={u.id} value={u.id}>
+                      {u.name} — ({u.jobTitle})
+                    </option>
+                  ))}
+                </select>
+                <p className="text-[10px] text-slate-400">
+                  يمكنك تكليف موظف آخر أو إنشاء مستخدم جديد مخصص لمهام المدارس.
+                </p>
+              </div>
+            ) : (
+              <div className="p-3 rounded-xl bg-white dark:bg-slate-900 border border-emerald-400 dark:border-emerald-700 space-y-2.5 animate-in fade-in">
+                <p className="text-xs font-bold text-emerald-800 dark:text-emerald-300 flex items-center gap-1">
+                  <UserPlus className="w-3.5 h-3.5" />
+                  إنشاء اسم مستخدم جديد لمهام المدارس:
+                </p>
+
+                <div className="space-y-2">
+                  <input
+                    type="text"
+                    value={newUserName}
+                    onChange={(e) => setNewUserName(e.target.value)}
+                    placeholder="اسم المستخدم / الموظف (مثال: أ. سالم الرشيدي)"
+                    className="w-full px-3 py-1.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-xs text-slate-900 dark:text-white focus:ring-2 focus:ring-emerald-500/40 focus:outline-none"
+                  />
+
+                  <div>
+                    <input
+                      type="text"
+                      value={newUserJob}
+                      onChange={(e) => setNewUserJob(e.target.value)}
+                      placeholder="المسمى الوظيفي (مثال: موجه فني للمدارس)"
+                      className="w-full px-3 py-1.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-xs text-slate-900 dark:text-white focus:ring-2 focus:ring-emerald-500/40 focus:outline-none"
+                    />
+                    <div className="flex items-center gap-1 overflow-x-auto pt-1 pb-0.5 text-[9px] scrollbar-none">
+                      <span className="text-slate-400 shrink-0">أدوار مقترحة:</span>
+                      {schoolRoleSuggestions.map((role) => (
+                        <button
+                          key={role}
+                          type="button"
+                          onClick={() => setNewUserJob(role)}
+                          className="px-1.5 py-0.5 rounded bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300 hover:bg-emerald-100 dark:hover:bg-slate-700 whitespace-nowrap shrink-0 transition-colors"
+                        >
+                          {role}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+
+                  <input
+                    type="text"
+                    value={newUserDept}
+                    onChange={(e) => setNewUserDept(e.target.value)}
+                    placeholder="الجهة / المنطقة التعليمية"
+                    className="w-full px-3 py-1.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-xs text-slate-900 dark:text-white focus:ring-2 focus:ring-emerald-500/40 focus:outline-none"
+                  />
+
+                  <div className="flex items-center justify-end gap-2 pt-1">
+                    <button
+                      type="button"
+                      onClick={() => setIsCreatingUser(false)}
+                      className="px-3 py-1 rounded-lg border border-slate-200 dark:border-slate-700 text-xs text-slate-600 dark:text-slate-300"
+                    >
+                      إلغاء
+                    </button>
+                    <button
+                      type="button"
+                      onClick={handleInlineCreateUser}
+                      className="px-3 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white font-bold text-xs flex items-center gap-1 shadow-sm transition-colors cursor-pointer"
+                    >
+                      <Check className="w-3.5 h-3.5" />
+                      إنشاء وتكليف بالمهمة
+                    </button>
+                  </div>
+                </div>
+              </div>
+            )}
+
+            {userCreatedSuccess && (
+              <p className="text-[10px] text-emerald-600 font-bold flex items-center gap-1">
+                <Check className="w-3 h-3 stroke-[3]" />
+                تم إنشاء اسم المستخدم الجديد بنجاح وتكليفه بالمهمة!
+              </p>
+            )}
+          </div>
+
+          <div>
+            <label className="block text-xs font-bold text-slate-700 dark:text-slate-300 mb-1">
+              عنوان المهمة الوظيفية *
+            </label>
+            <input
+              type="text"
+              required
+              value={title}
+              onChange={(e) => setTitle(e.target.value)}
+              placeholder="مثال: إعداد مذكرة الترقية بالاختيار وتدقيق تقارير الكفاءة"
+              className="w-full px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-xs text-slate-900 dark:text-white focus:ring-2 focus:ring-emerald-500/40 focus:outline-none"
+            />
+          </div>
+
+          <div>
+            <label className="block text-xs font-bold text-slate-700 dark:text-slate-300 mb-1">
+              شرح وتفاصيل المهمة
+            </label>
+            <textarea
+              rows={2}
+              value={description}
+              onChange={(e) => setDescription(e.target.value)}
+              placeholder="وصف تفصيلي للإجراءات المطلوبة..."
+              className="w-full px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-xs text-slate-900 dark:text-white focus:ring-2 focus:ring-emerald-500/40 focus:outline-none"
+            />
+          </div>
+
+          <div className="grid grid-cols-2 gap-3">
+            <div>
+              <label className="block text-xs font-bold text-slate-700 dark:text-slate-300 mb-1">
+                تصنيف المهمة
+              </label>
+              <select
+                value={category}
+                onChange={(e) => setCategory(e.target.value as TaskCategory)}
+                className="w-full px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-xs text-slate-900 dark:text-white focus:ring-2 focus:ring-emerald-500/40 focus:outline-none"
+              >
+                {categories.map((c) => (
+                  <option key={c} value={c}>
+                    {c}
+                  </option>
+                ))}
+              </select>
+            </div>
+
+            <div>
+              <label className="block text-xs font-bold text-slate-700 dark:text-slate-300 mb-1">
+                مستوى الأولوية
+              </label>
+              <select
+                value={priority}
+                onChange={(e) => setPriority(e.target.value as Priority)}
+                className="w-full px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-xs text-slate-900 dark:text-white focus:ring-2 focus:ring-emerald-500/40 focus:outline-none"
+              >
+                <option value="high">عاجلة جداً (أولوية قصوى)</option>
+                <option value="medium">متوسطة الأهمية</option>
+                <option value="low">عادية / روتينية</option>
+              </select>
+            </div>
+          </div>
+
+          <div>
+            <label className="block text-xs font-bold text-slate-700 dark:text-slate-300 mb-1">
+              تاريخ الاستحقاق النهائي *
+            </label>
+            <input
+              type="date"
+              required
+              value={dueDate}
+              onChange={(e) => setDueDate(e.target.value)}
+              className="w-full px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-xs text-slate-900 dark:text-white focus:ring-2 focus:ring-emerald-500/40 focus:outline-none font-mono"
+            />
+          </div>
+
+          {/* خانة المدارس والمراحل التعليمية (School Fields & Stages) */}
+          <div className="p-4 rounded-2xl bg-emerald-50/70 dark:bg-emerald-950/30 border border-emerald-200 dark:border-emerald-800 space-y-3.5">
+            <div className="flex items-center justify-between">
+              <span className="flex items-center gap-1.5 text-xs font-bold text-emerald-900 dark:text-emerald-200">
+                <School className="w-4 h-4 text-emerald-600" />
+                خانة المدارس والمراحل التعليمية (الكويت)
+              </span>
+              <span className="text-[10px] text-emerald-700 dark:text-emerald-300 font-medium">
+                رياض أطفال · ابتدائي · متوسط · ثانوي
+              </span>
+            </div>
+
+            {/* 1. اختيار المرحلة (Stage Selector) */}
+            <div>
+              <label className="block text-[11px] font-bold text-slate-700 dark:text-slate-300 mb-1.5">
+                المرحلة التعليمية:
+              </label>
+              <div className="grid grid-cols-4 gap-1.5 p-1 bg-white/80 dark:bg-slate-900/80 rounded-xl border border-slate-200 dark:border-slate-700">
+                {SCHOOL_STAGES.map((stg) => {
+                  const isStgActive = selectedStage === stg;
+                  const countInStage = schoolsList.filter((s) => s.stage === stg).length;
+                  return (
+                    <button
+                      key={stg}
+                      type="button"
+                      onClick={() => {
+                        setSelectedStage(stg);
+                        if (category !== 'المدارس') setCategory('المدارس');
+                      }}
+                      className={`py-2 px-1 text-center rounded-lg transition-all cursor-pointer ${
+                        isStgActive
+                          ? 'bg-emerald-600 text-white font-bold shadow-sm'
+                          : 'text-slate-700 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 font-medium'
+                      }`}
+                    >
+                      <span className="text-xs block">
+                        {stg === 'رياض أطفال' ? '👶' : stg === 'ابتدائي' ? '🎒' : stg === 'متوسط' ? '📚' : '🎓'}
+                      </span>
+                      <span className="text-[11px] block mt-0.5 leading-tight">{stg}</span>
+                      <span className="text-[9px] opacity-75 font-mono tabular-nums">({countInStage})</span>
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+
+            {/* 2. المدارس المسجلة تحت المرحلة المحددة */}
+            <div className="space-y-1.5">
+              <div className="flex items-center justify-between text-[11px] text-slate-600 dark:text-slate-300">
+                <span className="font-bold">
+                  اختر مدرسة مسجلة تحت مرحلة ({selectedStage}):
+                </span>
+                <span className="text-[10px] text-slate-400">اضغط على اسم المدرسة للاختيار</span>
+              </div>
+
+              <div className="flex flex-wrap gap-1.5 max-h-32 overflow-y-auto p-2 rounded-xl bg-white/70 dark:bg-slate-900/60 border border-slate-200 dark:border-slate-700/80">
+                {schoolsList.filter((s) => s.stage === selectedStage).length === 0 ? (
+                  <p className="text-xs text-slate-400 py-1 w-full text-center">
+                    لا توجد مدارس مضافة لهذه المرحلة بعد. استخدم الخانة بالأسفل لإضافة اسم المدرسة!
+                  </p>
+                ) : (
+                  schoolsList
+                    .filter((s) => s.stage === selectedStage)
+                    .map((s) => {
+                      const isChosen = schoolName === s.name;
+                      return (
+                        <button
+                          key={s.id}
+                          type="button"
+                          onClick={() => {
+                            setSchoolName(s.name);
+                            if (s.district) setEducationalDistrict(s.district);
+                            if (category !== 'المدارس') setCategory('المدارس');
+                          }}
+                          className={`px-2.5 py-1 rounded-lg text-xs font-medium transition-all flex items-center gap-1 cursor-pointer ${
+                            isChosen
+                              ? 'bg-emerald-600 text-white font-bold shadow-sm ring-2 ring-emerald-500/40'
+                              : 'bg-slate-100 dark:bg-slate-800 text-slate-800 dark:text-slate-200 hover:bg-emerald-100 hover:text-emerald-900 dark:hover:bg-slate-700'
+                          }`}
+                        >
+                          {isChosen && <Check className="w-3 h-3 stroke-[3]" />}
+                          <span>{s.name}</span>
+                        </button>
+                      );
+                    })
+                )}
+              </div>
+            </div>
+
+            {/* 3. السماح بإضافة أسماء المدارس تحت كل مرحلة (Live Inline Add) */}
+            <div className="p-2.5 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 space-y-1.5">
+              <label className="block text-[11px] font-bold text-slate-700 dark:text-slate-300">
+                + إضافة اسم مدرسة جديدة تحت مرحلة ({selectedStage}):
+              </label>
+              <div className="flex items-center gap-2">
+                <input
+                  type="text"
+                  value={inlineNewSchoolName}
+                  onChange={(e) => setInlineNewSchoolName(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter') {
+                      e.preventDefault();
+                      if (inlineNewSchoolName.trim()) {
+                        const created = addSchool(inlineNewSchoolName.trim(), selectedStage, educationalDistrict);
+                        setSchoolsList(getSchools());
+                        setSchoolName(created.name);
+                        setInlineNewSchoolName('');
+                        setShowAddSuccess(true);
+                        setTimeout(() => setShowAddSuccess(false), 2500);
+                      }
+                    }
+                  }}
+                  placeholder={`اكتب اسم مدرسة لمرحلة ${selectedStage}...`}
+                  className="flex-1 px-3 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-xs text-slate-900 dark:text-white focus:ring-2 focus:ring-emerald-500/40 focus:outline-none"
+                />
+                <button
+                  type="button"
+                  onClick={() => {
+                    if (!inlineNewSchoolName.trim()) return;
+                    const created = addSchool(inlineNewSchoolName.trim(), selectedStage, educationalDistrict);
+                    setSchoolsList(getSchools());
+                    setSchoolName(created.name);
+                    setInlineNewSchoolName('');
+                    setShowAddSuccess(true);
+                    setTimeout(() => setShowAddSuccess(false), 2500);
+                  }}
+                  className="px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white font-bold text-xs whitespace-nowrap cursor-pointer transition-colors"
+                >
+                  + إضافة للمرحلة
+                </button>
+              </div>
+
+              {showAddSuccess && (
+                <p className="text-[10px] text-emerald-600 font-bold flex items-center gap-1 pt-0.5">
+                  <Check className="w-3 h-3 stroke-[3]" />
+                  تمت إضافة المدرسة بنجاح واختيارها للمهمة!
+                </p>
+              )}
+            </div>
+
+            {/* 4. المدرسة المحددة الحالية والمنطقة التعليمية */}
+            <div className="space-y-2 pt-1 border-t border-slate-200 dark:border-slate-700/60">
+              {schoolName ? (
+                <div className="flex items-center justify-between p-2 rounded-lg bg-emerald-100/70 dark:bg-emerald-950/70 border border-emerald-300 dark:border-emerald-800 text-xs text-emerald-950 dark:text-emerald-100">
+                  <div className="flex items-center gap-1.5 truncate">
+                    <Check className="w-3.5 h-3.5 text-emerald-600 shrink-0" />
+                    <span>المدرسة المحددة: <strong className="font-bold">{schoolName}</strong> ({selectedStage})</span>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setSchoolName('')}
+                    className="text-[11px] text-rose-600 hover:underline shrink-0"
+                  >
+                    مسح
+                  </button>
+                </div>
+              ) : (
+                <p className="text-[11px] text-slate-400 italic">
+                  لم يتم اختيار مدرسة بعد (اختر من القائمة أعلاه أو أضف مدرسة جديدة).
+                </p>
+              )}
+
+              <div>
+                <label className="block text-[11px] font-bold text-slate-700 dark:text-slate-300 mb-1">
+                  المنطقة التعليمية التابعة لها المدرسة:
+                </label>
+                <select
+                  value={educationalDistrict}
+                  onChange={(e) => setEducationalDistrict(e.target.value)}
+                  className="w-full px-2.5 py-1.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-xs text-slate-900 dark:text-white focus:ring-2 focus:ring-emerald-500/40 focus:outline-none"
+                >
+                  {KUWAIT_EDUCATIONAL_DISTRICTS.map((dist) => (
+                    <option key={dist} value={dist}>
+                      {dist}
+                    </option>
+                  ))}
+                </select>
+              </div>
+            </div>
+          </div>
+
+          {/* Subtasks Builder */}
+          <div>
+            <label className="block text-xs font-bold text-slate-700 dark:text-slate-300 mb-1">
+              الخطوات الفرعية وقائمة التدقيق (Checklist)
+            </label>
+            <div className="flex items-center gap-2 mb-2">
+              <input
+                type="text"
+                value={newSubtaskTitle}
+                onChange={(e) => setNewSubtaskTitle(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter') {
+                    e.preventDefault();
+                    handleAddSubtask();
+                  }
+                }}
+                placeholder="إضافة خطوة تنفيذية..."
+                className="flex-1 px-3 py-1.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-xs text-slate-900 dark:text-white focus:ring-2 focus:ring-emerald-500/40 focus:outline-none"
+              />
+              <button
+                type="button"
+                onClick={handleAddSubtask}
+                className="px-3 py-1.5 rounded-xl bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 text-slate-800 dark:text-slate-200 font-bold text-xs"
+              >
+                + إضافة
+              </button>
+            </div>
+
+            {subtasks.length > 0 && (
+              <div className="space-y-1.5 bg-slate-50 dark:bg-slate-800/40 p-2.5 rounded-xl border border-slate-200 dark:border-slate-700">
+                {subtasks.map((st) => (
+                  <div key={st.id} className="flex items-center justify-between text-xs py-1 px-2 rounded bg-white dark:bg-slate-800 border border-slate-200/60 dark:border-slate-700/60">
+                    <span>{st.title}</span>
+                    <button
+                      type="button"
+                      onClick={() => handleRemoveSubtask(st.id)}
+                      className="text-slate-400 hover:text-rose-600 transition-colors"
+                    >
+                      <Trash2 className="w-3.5 h-3.5" />
+                    </button>
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+
+          <div>
+            <label className="block text-xs font-bold text-slate-700 dark:text-slate-300 mb-1">
+              ملاحظات أو تعاميم مرتبطة
+            </label>
+            <input
+              type="text"
+              value={notes}
+              onChange={(e) => setNotes(e.target.value)}
+              placeholder="مثال: مرتبط بتعميم ديوان الخدمة المدنية رقم 2"
+              className="w-full px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-xs text-slate-900 dark:text-white focus:ring-2 focus:ring-emerald-500/40 focus:outline-none"
+            />
+          </div>
+
+          <div className="pt-2 flex items-center justify-end gap-2">
+            <button
+              type="button"
+              onClick={onClose}
+              className="px-4 py-2 rounded-xl border border-slate-200 dark:border-slate-700 text-xs text-slate-600 dark:text-slate-300"
+            >
+              إلغاء
+            </button>
+            <button
+              type="submit"
+              className="px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white font-bold text-xs shadow-md shadow-emerald-950/20"
+            >
+              {taskToEdit ? 'حفظ التعديلات' : 'إنشاء المهمة'}
+            </button>
+          </div>
+        </form>
+      </div>
+    </div>
+  );
+};

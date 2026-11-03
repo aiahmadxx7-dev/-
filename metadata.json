@@ -1,0 +1,8 @@
+{
+  "name": "Remix Remix إنجاز | مهام وإنجازات الموظف - الكويت",
+  "description": "تطبيق متكامل لمتابعة مهام العمل اليومية، سجل الإنجازات المهنية، مواقيت الصلاة لدولة الكويت، والنشرات والقرارات الإدارية مع حفظ البيانات لكل مستخدم.",
+  "requestFramePermissions": [],
+  "majorCapabilities": [
+    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
+  ]
+}

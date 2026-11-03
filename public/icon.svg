@@ -1,0 +1,52 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="100%" height="100%">
+  <defs>
+    <linearGradient id="bgGrad" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#059669" />
+      <stop offset="50%" stop-color="#0f766e" />
+      <stop offset="100%" stop-color="#0f172a" />
+    </linearGradient>
+    <linearGradient id="goldGrad" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#fde047" />
+      <stop offset="50%" stop-color="#f59e0b" />
+      <stop offset="100%" stop-color="#d97706" />
+    </linearGradient>
+    <linearGradient id="innerGlow" x1="0%" y1="0%" x2="0%" y2="100%">
+      <stop offset="0%" stop-color="#ffffff" stop-opacity="0.25" />
+      <stop offset="100%" stop-color="#000000" stop-opacity="0.2" />
+    </linearGradient>
+    <filter id="shadow" x="-10%" y="-10%" width="130%" height="130%">
+      <feDropShadow dx="0" dy="12" stdDeviation="16" flood-color="#000000" flood-opacity="0.4" />
+    </filter>
+  </defs>
+
+  <!-- Background Squircle / Shield -->
+  <rect x="16" y="16" width="480" height="480" rx="112" fill="url(#bgGrad)" />
+  <rect x="16" y="16" width="480" height="480" rx="112" fill="url(#innerGlow)" />
+  <rect x="24" y="24" width="464" height="464" rx="104" fill="none" stroke="url(#goldGrad)" stroke-width="4" stroke-opacity="0.6" />
+
+  <!-- Inner Crest Circle -->
+  <circle cx="256" cy="240" r="160" fill="#042f2e" fill-opacity="0.7" stroke="url(#goldGrad)" stroke-width="6" filter="url(#shadow)" />
+
+  <!-- Kuwait Flag Color Accent Ribbon at Top -->
+  <path d="M196 140 L316 140" stroke="#10b981" stroke-width="6" stroke-linecap="round" />
+
+  <!-- Central Stylized Arabic Calligraphy Letter "إ" (Injaz) -->
+  <g fill="url(#goldGrad)" filter="url(#shadow)">
+    <!-- Hamza at Top -->
+    <path d="M 235,165 C 235,152 245,145 256,145 C 267,145 277,152 277,165 C 277,174 270,181 262,185 L 275,198 C 268,202 258,202 248,198 L 248,186 C 255,186 261,180 261,173 C 261,168 256,163 250,163 C 242,163 235,158 235,165 Z" />
+    <!-- Alif Main Body -->
+    <path d="M 242,215 C 242,207 249,200 258,200 C 267,200 274,207 274,215 L 270,335 C 270,344 263,350 256,350 C 249,350 242,344 242,335 Z" />
+  </g>
+
+  <!-- Stars for Excellence / Distinction -->
+  <g fill="#fde047">
+    <polygon points="175,235 180,247 192,248 183,256 186,268 175,261 164,268 167,256 158,248 170,247" />
+    <polygon points="337,235 342,247 354,248 345,256 348,268 337,261 326,268 329,256 320,248 332,247" />
+  </g>
+
+  <!-- Bottom Ribbon with Kuwait Text -->
+  <rect x="156" y="380" width="200" height="44" rx="22" fill="#0f172a" stroke="url(#goldGrad)" stroke-width="3" />
+  <text x="256" y="409" font-family="'Cairo', 'Tajawal', sans-serif" font-size="22" font-weight="800" fill="#ffffff" text-anchor="middle" letter-spacing="1">
+    دولة الكويت
+  </text>
+</svg>
