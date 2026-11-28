@@ -4,9 +4,30 @@
  */
 
 import React from 'react';
-import { CheckSquare, Award, FileText, Clock, LayoutDashboard, Briefcase } from 'lucide-react';
+import {
+  CheckSquare,
+  Award,
+  FileText,
+  LayoutDashboard,
+  Briefcase,
+  Bot,
+  Fingerprint,
+  GraduationCap,
+  CalendarClock,
+  CalendarRange,
+} from 'lucide-react';
 
-export type TabType = 'home' | 'tasks' | 'achievements' | 'services' | 'circulars' | 'prayer';
+export type TabType =
+  | 'home'
+  | 'attendance'
+  | 'teacherAttendance'
+  | 'overtime'
+  | 'leaves'
+  | 'tasks'
+  | 'achievements'
+  | 'aiAssistant'
+  | 'services'
+  | 'circulars';
 
 interface NavigationProps {
   activeTab: TabType;
@@ -19,37 +40,73 @@ export const Navigation: React.FC<NavigationProps> = ({
   onChangeTab,
   pendingTasksCount,
 }) => {
-  const tabs = [
+  const tabs: Array<{
+    id: TabType;
+    label: string;
+    mobileLabel: string;
+    icon: React.ElementType;
+    badge?: number;
+  }> = [
     {
-      id: 'home' as TabType,
+      id: 'home',
       label: 'الرئيسية',
+      mobileLabel: 'الرئيسية',
       icon: LayoutDashboard,
     },
     {
-      id: 'tasks' as TabType,
+      id: 'attendance',
+      label: 'البصمة',
+      mobileLabel: 'البصمة',
+      icon: Fingerprint,
+    },
+    {
+      id: 'teacherAttendance',
+      label: 'بصمة المعلمين',
+      mobileLabel: 'المعلمين',
+      icon: GraduationCap,
+    },
+    {
+      id: 'overtime',
+      label: 'الأعمال الإضافية',
+      mobileLabel: 'الإضافي',
+      icon: CalendarClock,
+    },
+    {
+      id: 'leaves',
+      label: 'الإجازات',
+      mobileLabel: 'الإجازات',
+      icon: CalendarRange,
+    },
+    {
+      id: 'tasks',
       label: 'المهام',
+      mobileLabel: 'المهام',
       icon: CheckSquare,
       badge: pendingTasksCount > 0 ? pendingTasksCount : undefined,
     },
     {
-      id: 'achievements' as TabType,
+      id: 'aiAssistant',
+      label: 'المساعد الذكي',
+      mobileLabel: 'المساعد',
+      icon: Bot,
+    },
+    {
+      id: 'achievements',
       label: 'إنجازاتي',
+      mobileLabel: 'إنجازاتي',
       icon: Award,
     },
     {
-      id: 'services' as TabType,
+      id: 'services',
       label: 'خدمات',
+      mobileLabel: 'خدمات',
       icon: Briefcase,
     },
     {
-      id: 'circulars' as TabType,
-      label: 'القرارات',
+      id: 'circulars',
+      label: 'النشرات',
+      mobileLabel: 'النشرات',
       icon: FileText,
-    },
-    {
-      id: 'prayer' as TabType,
-      label: 'المواقيت',
-      icon: Clock,
     },
   ];
 
@@ -59,7 +116,7 @@ export const Navigation: React.FC<NavigationProps> = ({
       role="navigation"
       aria-label="شريط التنقل الرئيسي"
     >
-      <div className="max-w-xl mx-auto grid grid-cols-6 items-center h-16 px-1">
+      <div className="max-w-6xl mx-auto flex overflow-x-auto sm:grid sm:grid-cols-10 items-center h-16 px-1 gap-0.5 sm:gap-0">
         {tabs.map((tab) => {
           const Icon = tab.icon;
           const isActive = activeTab === tab.id;
@@ -69,7 +126,7 @@ export const Navigation: React.FC<NavigationProps> = ({
               key={tab.id}
               onClick={() => onChangeTab(tab.id)}
               type="button"
-              className={`min-h-[48px] flex flex-col items-center justify-center relative py-1 px-1 rounded-xl transition-all duration-200 cursor-pointer ${
+              className={`min-h-[48px] min-w-[62px] shrink-0 sm:min-w-0 flex flex-col items-center justify-center relative py-1 px-1 rounded-xl transition-all duration-200 cursor-pointer ${
                 isActive
                   ? 'theme-brand-text font-bold scale-[1.03]'
                   : 'text-slate-500 hover:text-slate-800 dark:text-slate-400 dark:hover:text-slate-200'
@@ -88,7 +145,10 @@ export const Navigation: React.FC<NavigationProps> = ({
                   </span>
                 )}
               </div>
-              <span className="text-[9.5px] sm:text-[10px] tracking-tight mt-0.5 whitespace-nowrap truncate max-w-full">
+              <span className="sm:hidden text-[10px] tracking-tight mt-0.5 whitespace-nowrap">
+                {tab.mobileLabel}
+              </span>
+              <span className="hidden sm:inline text-[10px] tracking-tight mt-0.5 whitespace-nowrap truncate max-w-full">
                 {tab.label}
               </span>
               {isActive && (

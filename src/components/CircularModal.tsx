@@ -5,16 +5,18 @@
 
 import React, { useState, useRef } from 'react';
 import { Circular, CircularCategory } from '../types.ts';
-import { X, Upload, Camera, FileText, Star, Image as ImageIcon } from 'lucide-react';
+import { X, Upload, Camera, FileText, Star, Image as ImageIcon, Crown, Lock } from 'lucide-react';
 
 interface CircularModalProps {
   isOpen: boolean;
+  isAdmin?: boolean;
   onClose: () => void;
   onSave: (circular: Omit<Circular, 'id' | 'createdAt'>) => void;
 }
 
 export const CircularModal: React.FC<CircularModalProps> = ({
   isOpen,
+  isAdmin = true,
   onClose,
   onSave,
 }) => {
@@ -26,23 +28,47 @@ export const CircularModal: React.FC<CircularModalProps> = ({
   const [summary, setSummary] = useState('');
   const [tagsStr, setTagsStr] = useState('');
   const [isImportant, setIsImportant] = useState(false);
-  const [imageUrl, setImageUrl] = useState<string>('/src/assets/images/kuwait_official_circular_1793636433802.jpg');
-  const [imagePreview, setImagePreview] = useState<string>('/src/assets/images/kuwait_official_circular_1793636433802.jpg');
+  const [imageUrl, setImageUrl] = useState<string>('/kuwait_official_circular_1793636433802.jpg');
+  const [imagePreview, setImagePreview] = useState<string>('/kuwait_official_circular_1793636433802.jpg');
+  const [fileType, setFileType] = useState<'image' | 'pdf'>('image');
+  const [fileName, setFileName] = useState<string>('');
+  const [fileSize, setFileSize] = useState<string>('');
+  const [articlesStr, setArticlesStr] = useState<string>('');
 
   const fileInputRef = useRef<HTMLInputElement>(null);
 
   if (!isOpen) return null;
 
-  const handleImageFileChange = (e: React.ChangeEvent<HTMLInputElement>) => {
+  const handleFileChange = (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (file) {
-      const reader = new FileReader();
-      reader.onload = () => {
-        const result = reader.result as string;
-        setImageUrl(result);
-        setImagePreview(result);
-      };
-      reader.readAsDataURL(file);
+      const isPdf = file.type === 'application/pdf' || file.name.toLowerCase().endsWith('.pdf');
+      const sizeStr = file.size > 1024 * 1024
+        ? `${(file.size / (1024 * 1024)).toFixed(1)} MB`
+        : `${Math.round(file.size / 1024)} KB`;
+
+      setFileName(file.name);
+      setFileSize(sizeStr);
+
+      if (isPdf) {
+        setFileType('pdf');
+        const reader = new FileReader();
+        reader.onload = () => {
+          const result = reader.result as string;
+          setImageUrl(result);
+          setImagePreview('/moe-injaz-official-logo.jpeg');
+        };
+        reader.readAsDataURL(file);
+      } else {
+        setFileType('image');
+        const reader = new FileReader();
+        reader.onload = () => {
+          const result = reader.result as string;
+          setImageUrl(result);
+          setImagePreview(result);
+        };
+        reader.readAsDataURL(file);
+      }
     }
   };
 
@@ -55,16 +81,25 @@ export const CircularModal: React.FC<CircularModalProps> = ({
       .map((t) => t.trim())
       .filter(Boolean);
 
+    const decisionArticles = articlesStr
+      .split('\n')
+      .map((a) => a.trim())
+      .filter(Boolean);
+
     onSave({
       decreeNumber: decreeNumber.trim(),
       title: title.trim(),
       issuer: issuer.trim(),
       issueDate,
       category,
-      imageUrl: imageUrl || '/src/assets/images/kuwait_official_circular_1793636433802.jpg',
+      imageUrl: imageUrl || '/kuwait_official_circular_1793636433802.jpg',
       summary: summary.trim() || title.trim(),
-      tags: tags.length > 0 ? tags : ['قرار رسمي', 'الكويت'],
+      tags: tags.length > 0 ? tags : ['قرار رسمي', 'الكويت', 'PDF'],
       isImportant,
+      fileType,
+      fileName: fileName || `${decreeNumber.replace(/[\s/\\:]+/g, '_')}.pdf`,
+      fileSize: fileSize || '1.2 MB',
+      decisionArticles: decisionArticles.length > 0 ? decisionArticles : undefined,
     });
 
     onClose();
@@ -73,6 +108,8 @@ export const CircularModal: React.FC<CircularModalProps> = ({
     setIssuer('');
     setSummary('');
     setTagsStr('');
+    setArticlesStr('');
+    setFileName('');
   };
 
   const categories: CircularCategory[] = [
@@ -92,9 +129,15 @@ export const CircularModal: React.FC<CircularModalProps> = ({
               <FileText className="w-4 h-4" />
             </span>
             <div>
-              <h3 className="text-base font-bold text-slate-900 dark:text-white">
-                إضافة قرار أو نشرة إدارية جديدة
-              </h3>
+              <div className="flex items-center gap-2">
+                <h3 className="text-base font-bold text-slate-900 dark:text-white">
+                  إضافة قرار أو نشرة إدارية جديدة
+                </h3>
+                <span className="text-[10px] font-black px-2 py-0.5 rounded-md bg-amber-500 text-slate-950 flex items-center gap-1 shadow-xs">
+                  <Crown className="w-3 h-3 fill-current" />
+                  مدير النظام فقط
+                </span>
+              </div>
               <p className="text-xs text-slate-500 dark:text-slate-400">
                 أرفق صورة الوثيقة وسجل بيانات القرار لحفظها في الأرشيف
               </p>
@@ -108,27 +151,63 @@ export const CircularModal: React.FC<CircularModalProps> = ({
           </button>
         </div>
 
-        <form onSubmit={handleSubmit} className="p-4 sm:p-5 max-h-[75vh] overflow-y-auto space-y-3.5">
-          {/* Photo Upload / Camera Area */}
+        {!isAdmin ? (
+          <div className="p-6 text-center space-y-4">
+            <div className="w-14 h-14 rounded-2xl bg-amber-50 dark:bg-amber-950/40 text-amber-600 mx-auto flex items-center justify-center">
+              <Lock className="w-7 h-7" />
+            </div>
+            <div className="space-y-1">
+              <h4 className="text-base font-bold text-slate-900 dark:text-white">
+                صلاحية خاصة بمدير النظام
+              </h4>
+              <p className="text-xs text-slate-600 dark:text-slate-300 max-w-sm mx-auto leading-relaxed">
+                عذراً، إضافة ونشر القرارات الوزارية محصورة بمدير النظام فقط. يمكنك الاطلاع وتصفح وقراءة كافة القرارات والتعاميم المتاحة لجميع الموظفين.
+              </p>
+            </div>
+            <button
+              onClick={onClose}
+              type="button"
+              className="px-5 py-2 rounded-xl bg-slate-900 dark:bg-slate-800 text-white text-xs font-bold hover:bg-slate-800 transition-colors cursor-pointer"
+            >
+              العودة لتصفح القرارات
+            </button>
+          </div>
+        ) : (
+          <form onSubmit={handleSubmit} className="p-4 sm:p-5 max-h-[75vh] overflow-y-auto space-y-3.5">
+          {/* Photo / PDF Upload Area */}
           <div>
             <label className="block text-xs font-bold text-slate-700 dark:text-slate-300 mb-1.5">
-              صورة القرار أو التعميم الورقي *
+              ملف النشرة أو صورة الوثيقة (صيغة PDF أو صورة ممسوحة ضوئياً) *
             </label>
             <div className="flex items-center gap-3">
-              <div className="w-24 h-24 rounded-2xl bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 overflow-hidden relative shrink-0">
-                <img
-                  src={imagePreview}
-                  alt="معاينة القرار"
-                  className="w-full h-full object-cover"
-                />
+              <div className="w-24 h-24 rounded-2xl bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 overflow-hidden relative shrink-0 flex items-center justify-center p-1">
+                {fileType === 'pdf' ? (
+                  <div className="text-center p-2">
+                    <div className="w-10 h-10 rounded-xl bg-rose-600 text-white flex items-center justify-center font-bold text-xs mx-auto shadow-xs">
+                      PDF
+                    </div>
+                    <span className="text-[10px] font-bold text-slate-700 dark:text-slate-300 block truncate max-w-[80px] mt-1">
+                      {fileName || 'ملف PDF'}
+                    </span>
+                    <span className="text-[9px] font-mono text-emerald-600 block">
+                      {fileSize || 'جاهز'}
+                    </span>
+                  </div>
+                ) : (
+                  <img
+                    src={imagePreview}
+                    alt="معاينة القرار"
+                    className="w-full h-full object-cover rounded-xl"
+                  />
+                )}
               </div>
 
               <div className="flex-1 space-y-2">
                 <input
                   type="file"
-                  accept="image/*"
+                  accept="application/pdf,image/*"
                   ref={fileInputRef}
-                  onChange={handleImageFileChange}
+                  onChange={handleFileChange}
                   className="hidden"
                 />
                 <button
@@ -136,11 +215,11 @@ export const CircularModal: React.FC<CircularModalProps> = ({
                   onClick={() => fileInputRef.current?.click()}
                   className="w-full py-2.5 px-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800/80 hover:bg-slate-100 text-xs font-bold text-slate-700 dark:text-slate-200 flex items-center justify-center gap-2 cursor-pointer transition-colors"
                 >
-                  <Camera className="w-4 h-4 text-emerald-600" />
-                  التقاط صورة بكاميرا الهاتف أو اختيار ملف
+                  <FileText className="w-4 h-4 text-emerald-600" />
+                  <span>اختيار ملف PDF أو التقاط صورة بالهاتف</span>
                 </button>
                 <p className="text-[10px] text-slate-400 leading-tight">
-                  يمكنك تصوير القرار الصادر مباشرة عبر كاميرا الهاتف لحفظه بجودة واضحة.
+                  يدعم ملفات PDF وصور المستندات. يتم حفظ النشرة بصيغة متوافقة للقراءة على الآيفون والأندرويد.
                 </p>
               </div>
             </div>
@@ -277,6 +356,7 @@ export const CircularModal: React.FC<CircularModalProps> = ({
             </button>
           </div>
         </form>
+        )}
       </div>
     </div>
   );

@@ -21,7 +21,6 @@ import {
   Plus,
   Minus,
   RotateCcw,
-  Printer,
   Sparkles,
   BarChart3,
   Calendar,
@@ -30,6 +29,18 @@ import {
   Download,
   Info,
   AlertCircle,
+  AlertTriangle,
+  Printer,
+  FileDown,
+  Eye,
+  Loader2,
+  Stethoscope,
+  Plane,
+  Wallet,
+  Scale,
+  ClipboardList,
+  UserCheck,
+  Building2,
 } from 'lucide-react';
 import {
   ResponsiveContainer,
@@ -41,29 +52,42 @@ import {
   CartesianGrid,
   Legend,
 } from 'recharts';
-import { WeeklyAchievementsPrintModal } from './WeeklyAchievementsPrintModal.tsx';
+import { AchievementMatrixPrintModal } from './AchievementMatrixPrintModal.tsx';
+import {
+  triggerAirPrintDocument,
+  downloadAchievementPdf,
+} from '../utils/printAndPdfHelper.ts';
 
 interface EmployeeWeeklyAchievementsMatrixProps {
   activeUser: UserProfile;
 }
 
-// Initial Default Matrix Data for the 6 Core Categories
+const STAGE_PRESETS = [
+  'قسم الإجازات والدوام',
+  'رياض الأطفال',
+  'الابتدائية',
+  'المتوسطة',
+  'الثانوية',
+  'الشؤون الإدارية والتعليمية',
+];
+
+// Unified Weekly Achievement & Leave/Attendance Matrix (37 items: 8 core + 29 MOE Leave/Attendance items)
 const DEFAULT_ACHIEVEMENTS_MATRIX: WeeklyAchievementItem[] = [
   {
     id: 'assignments',
     number: 1,
     name: 'التكاليف',
     shortDesc: 'المهام والتكليفات الإدارية والفنية الصادرة والمتابعة',
-    counts: { sun: 3, mon: 4, tue: 2, wed: 5, thu: 3 },
+    counts: { sun: 0, mon: 0, tue: 0, wed: 0, thu: 0 },
     color: 'emerald',
     iconName: 'briefcase',
   },
   {
     id: 'reduced_hours',
     number: 2,
-    name: 'تخفيف ساعات العمل',
-    shortDesc: 'معاملات تخفيف العمل (المجلس الطبي، ذوي الإعاقة، ورعاية الأمومة)',
-    counts: { sun: 2, mon: 1, tue: 3, wed: 2, thu: 1 },
+    name: 'تخفيف ساعات العمل / تخفيف ساعات عمل',
+    shortDesc: 'معاملات تخفيف العمل (المجلس الطبي، ذوي الإعاقة، رعاية الأمومة)',
+    counts: { sun: 0, mon: 0, tue: 0, wed: 0, thu: 0 },
     color: 'teal',
     iconName: 'clock',
   },
@@ -72,36 +96,450 @@ const DEFAULT_ACHIEVEMENTS_MATRIX: WeeklyAchievementItem[] = [
     number: 3,
     name: 'الاستئذانات',
     shortDesc: 'استئذانات العمل الرسمية (صباحية، مسائية، ومهمات خارجية)',
-    counts: { sun: 4, mon: 3, tue: 5, wed: 4, thu: 2 },
+    counts: { sun: 0, mon: 0, tue: 0, wed: 0, thu: 0 },
     color: 'blue',
     iconName: 'file-check',
   },
   {
     id: 'presence_punch',
     number: 4,
-    name: 'بصمة تواجد',
-    shortDesc: 'توثيق وتدقيق بصمة التواجد وإثبات الحضور والانصراف',
-    counts: { sun: 5, mon: 5, tue: 5, wed: 5, thu: 5 },
+    name: 'بصمة الحضور والانصراف',
+    shortDesc: 'توثيق وتدقيق بصمة الحضور والانصراف اليومي',
+    counts: { sun: 0, mon: 0, tue: 0, wed: 0, thu: 0 },
     color: 'amber',
     iconName: 'fingerprint',
   },
   {
-    id: 'teacher_linking',
+    id: 'tardiness_approvals',
     number: 5,
+    name: 'اعتماد التأخيرات والاستقطاعات',
+    shortDesc: 'متابعة وتدقيق واعتماد كشوف التأخيرات الصباحية والاستقطاعات الإدارية',
+    counts: { sun: 0, mon: 0, tue: 0, wed: 0, thu: 0 },
+    color: 'rose',
+    iconName: 'file-check',
+  },
+  {
+    id: 'partial_absence',
+    number: 6,
+    name: 'تغيب جزئي من المرتب',
+    shortDesc: 'رصد وتوثيق حالات التغيب الجزئي من المرتب وساعات الاستئذان المتجاوزة',
+    counts: { sun: 0, mon: 0, tue: 0, wed: 0, thu: 0 },
+    color: 'orange',
+    iconName: 'alert-triangle',
+  },
+  {
+    id: 'teacher_linking',
+    number: 7,
     name: 'ربط المعلمين',
     shortDesc: 'ربط المعلمين بالمدارس والمراحل وتوزيع النصاب والحصص',
-    counts: { sun: 6, mon: 8, tue: 7, wed: 9, thu: 4 },
+    counts: { sun: 0, mon: 0, tue: 0, wed: 0, thu: 0 },
     color: 'indigo',
     iconName: 'users',
   },
   {
     id: 'teacher_transfers',
-    number: 6,
+    number: 8,
     name: 'نقل المعلمين',
     shortDesc: 'قرارات وطلبات نقل المعلمين والندب بين المدارس والمناطق',
-    counts: { sun: 2, mon: 3, tue: 4, wed: 2, thu: 3 },
+    counts: { sun: 0, mon: 0, tue: 0, wed: 0, thu: 0 },
     color: 'violet',
     iconName: 'arrow-left-right',
+  },
+  {
+    id: 'medical_council',
+    number: 9,
+    name: 'المجلس الطبي',
+    shortDesc: 'إحالات وكتب وتقارير المجلس الطبي العام والتخصصي',
+    counts: { sun: 0, mon: 0, tue: 0, wed: 0, thu: 0 },
+    color: 'teal',
+    iconName: 'stethoscope',
+  },
+  {
+    id: 'maternity_leave',
+    number: 10,
+    name: 'اجازه وضع',
+    shortDesc: 'معاملات وقرارات إجازة الوضع المعتمدة للموظفات والمعلمات',
+    counts: { sun: 0, mon: 0, tue: 0, wed: 0, thu: 0 },
+    color: 'emerald',
+    iconName: 'clipboard',
+  },
+  {
+    id: 'motherhood_care_leave',
+    number: 11,
+    name: 'اجازه رعاية أمومة ( براتب / نصف )',
+    shortDesc: 'طلبات وإقرارات إجازة رعاية الأمومة براتب كامل أو نصف راتب',
+    counts: { sun: 0, mon: 0, tue: 0, wed: 0, thu: 0 },
+    color: 'emerald',
+    iconName: 'clipboard',
+  },
+  {
+    id: 'special_leave',
+    number: 12,
+    name: 'اجازه خاصه',
+    shortDesc: 'الإجازات الخاصة بدون راتب أو وفق الضوابط المعتمدة',
+    counts: { sun: 0, mon: 0, tue: 0, wed: 0, thu: 0 },
+    color: 'blue',
+    iconName: 'file-check',
+  },
+  {
+    id: 'unpaid_family_leave',
+    number: 13,
+    name: 'اجازه اسره بدون راتب',
+    shortDesc: 'معاملات إجازة رعاية الأسرة بدون راتب وتمديداتها',
+    counts: { sun: 0, mon: 0, tue: 0, wed: 0, thu: 0 },
+    color: 'blue',
+    iconName: 'users',
+  },
+  {
+    id: 'spouse_companion_leave',
+    number: 14,
+    name: 'اجازه مرافق زوج / زوجه',
+    shortDesc: 'إجازات مرافقة الزوج أو الزوجة للعمل أو الدراسة بالخارج',
+    counts: { sun: 0, mon: 0, tue: 0, wed: 0, thu: 0 },
+    color: 'indigo',
+    iconName: 'plane',
+  },
+  {
+    id: 'patient_companion_leave',
+    number: 15,
+    name: 'اجازه مرافق مريض /( معاق )',
+    shortDesc: 'معاملات مرافقة مريض أو معاق داخل الدولة أو خارجها',
+    counts: { sun: 0, mon: 0, tue: 0, wed: 0, thu: 0 },
+    color: 'teal',
+    iconName: 'stethoscope',
+  },
+  {
+    id: 'iddah_leave',
+    number: 16,
+    name: 'اجازه عده',
+    shortDesc: 'معاملات إجازة العدة الشرعية وفق اللوائح المعتمدة',
+    counts: { sun: 0, mon: 0, tue: 0, wed: 0, thu: 0 },
+    color: 'slate',
+    iconName: 'clipboard',
+  },
+  {
+    id: 'hajj_leave',
+    number: 17,
+    name: 'اجازه حج',
+    shortDesc: 'طلبات واعتمادات إجازة أداء فريضة الحج',
+    counts: { sun: 0, mon: 0, tue: 0, wed: 0, thu: 0 },
+    color: 'emerald',
+    iconName: 'plane',
+  },
+  {
+    id: 'childhood_care_leave',
+    number: 18,
+    name: 'اجازه رعاية طفوله',
+    shortDesc: 'معاملات إجازة رعاية الطفولة ومتابعة استحقاقها',
+    counts: { sun: 0, mon: 0, tue: 0, wed: 0, thu: 0 },
+    color: 'teal',
+    iconName: 'clipboard',
+  },
+  {
+    id: 'sports_leave',
+    number: 19,
+    name: 'اجازه تفرغ رياضي',
+    shortDesc: 'تفرغات المشاركات والبطولات الرياضية الرسمية',
+    counts: { sun: 0, mon: 0, tue: 0, wed: 0, thu: 0 },
+    color: 'blue',
+    iconName: 'briefcase',
+  },
+  {
+    id: 'private_study_leave',
+    number: 20,
+    name: 'تفرغ لحسابه الخاص',
+    shortDesc: 'معاملات التفرغ الدراسي على الحساب الخاص',
+    counts: { sun: 0, mon: 0, tue: 0, wed: 0, thu: 0 },
+    color: 'indigo',
+    iconName: 'clipboard',
+  },
+  {
+    id: 'bereavement_leave',
+    number: 21,
+    name: 'اجازه تعزيه',
+    shortDesc: 'رصد واعتماد إجازات التعزية للوفاة وفق الدرجة الوظيفية',
+    counts: { sun: 0, mon: 0, tue: 0, wed: 0, thu: 0 },
+    color: 'slate',
+    iconName: 'file-check',
+  },
+  {
+    id: 'abroad_treatment_leave',
+    number: 22,
+    name: 'اجازه علاج بالخارج /( معاق )',
+    shortDesc: 'معاملات العلاج بالخارج وإجازات المعاق الموفد للعلاج',
+    counts: { sun: 0, mon: 0, tue: 0, wed: 0, thu: 0 },
+    color: 'teal',
+    iconName: 'plane',
+  },
+  {
+    id: 'end_service_memo',
+    number: 23,
+    name: 'مذكره انهاء خدمه',
+    shortDesc: 'إعداد ورفع مذكرات إنهاء الخدمة والمطابقة المالية والإدارية',
+    counts: { sun: 0, mon: 0, tue: 0, wed: 0, thu: 0 },
+    color: 'rose',
+    iconName: 'alert-triangle',
+  },
+  {
+    id: 'emergency_leave',
+    number: 24,
+    name: 'الاجازات الطارئة',
+    shortDesc: 'رصد وتدقيق الإجازات الطارئة الممنوحة خلال الأسبوع',
+    counts: { sun: 0, mon: 0, tue: 0, wed: 0, thu: 0 },
+    color: 'amber',
+    iconName: 'clock',
+  },
+  {
+    id: 'periodic_leave',
+    number: 25,
+    name: 'اجازه دوريه',
+    shortDesc: 'معاملات الإجازات الدورية والرصيد السنوي المستحق',
+    counts: { sun: 0, mon: 0, tue: 0, wed: 0, thu: 0 },
+    color: 'emerald',
+    iconName: 'clipboard',
+  },
+  {
+    id: 'sick_leave_replacement',
+    number: 26,
+    name: 'استبدال المرضية',
+    shortDesc: 'طلبات استبدال الإجازات المرضية من الرصيد الدوري',
+    counts: { sun: 0, mon: 0, tue: 0, wed: 0, thu: 0 },
+    color: 'amber',
+    iconName: 'arrow-left-right',
+  },
+  {
+    id: 'sick_leaves',
+    number: 27,
+    name: 'المرضيات',
+    shortDesc: 'تسجيل ومراجعة الشهادات والإجازات المرضية المعتمدة',
+    counts: { sun: 0, mon: 0, tue: 0, wed: 0, thu: 0 },
+    color: 'teal',
+    iconName: 'stethoscope',
+  },
+  {
+    id: 'work_absence',
+    number: 28,
+    name: 'انقطاع عن العمل',
+    shortDesc: 'حصر وإنذارات الانقطاع عن العمل واتخاذ الإجراء القانوني',
+    counts: { sun: 0, mon: 0, tue: 0, wed: 0, thu: 0 },
+    color: 'rose',
+    iconName: 'alert-triangle',
+  },
+  {
+    id: 'recommendation_notice',
+    number: 29,
+    name: 'اشعار توصيه',
+    shortDesc: 'تحرير ومتابعة إشعارات التوصية الخاصة بالدوام والإجازات',
+    counts: { sun: 0, mon: 0, tue: 0, wed: 0, thu: 0 },
+    color: 'orange',
+    iconName: 'file-check',
+  },
+  {
+    id: 'salary_stop',
+    number: 30,
+    name: 'وقف راتب',
+    shortDesc: 'قرارات وكتب وقف صرف الراتب للانقطاع أو الإجازات غير المدفوعة',
+    counts: { sun: 0, mon: 0, tue: 0, wed: 0, thu: 0 },
+    color: 'rose',
+    iconName: 'wallet',
+  },
+  {
+    id: 'salary_release',
+    number: 31,
+    name: 'صرف راتب',
+    shortDesc: 'إعادة صرف وإطلاق الراتب بعد المباشرة أو التسوية',
+    counts: { sun: 0, mon: 0, tue: 0, wed: 0, thu: 0 },
+    color: 'emerald',
+    iconName: 'wallet',
+  },
+  {
+    id: 'legal_affairs_referral',
+    number: 32,
+    name: 'تحويل للشؤون القانونية',
+    shortDesc: 'إحالة المخالفات والانقطاع والتجاوزات للشؤون القانونية',
+    counts: { sun: 0, mon: 0, tue: 0, wed: 0, thu: 0 },
+    color: 'indigo',
+    iconName: 'scale',
+  },
+  {
+    id: 'leave_balance_statement',
+    number: 33,
+    name: 'بيان رصيد اجازات',
+    shortDesc: 'إصدار وتدقيق كشوف وبيانات رصيد الإجازات للموظفين',
+    counts: { sun: 0, mon: 0, tue: 0, wed: 0, thu: 0 },
+    color: 'blue',
+    iconName: 'clipboard',
+  },
+  {
+    id: 'return_to_work_after_leave',
+    number: 34,
+    name: 'مباشره عمل عقب اجازه',
+    shortDesc: 'توثيق مباشرة العمل بعد انتهاء الإجازات بأنواعها',
+    counts: { sun: 0, mon: 0, tue: 0, wed: 0, thu: 0 },
+    color: 'emerald',
+    iconName: 'user-check',
+  },
+  {
+    id: 'job_status_settlement',
+    number: 35,
+    name: 'تسويه وضع وظيفي',
+    shortDesc: 'معاملات تسوية الوضع الوظيفي وتعديل السجلات الإدارية',
+    counts: { sun: 0, mon: 0, tue: 0, wed: 0, thu: 0 },
+    color: 'violet',
+    iconName: 'briefcase',
+  },
+  {
+    id: 'service_termination',
+    number: 36,
+    name: 'انهاء خدمه',
+    shortDesc: 'إجراءات وقرارات إنهاء الخدمة (استقالة / تقاعد / انتهاء عقد)',
+    counts: { sun: 0, mon: 0, tue: 0, wed: 0, thu: 0 },
+    color: 'rose',
+    iconName: 'alert-triangle',
+  },
+  {
+    id: 'teacher_biometric_enrollment',
+    number: 37,
+    name: 'تبصيم المعلمين',
+    shortDesc: 'تسجيل وتحديث بيانات بصمة المعلمين والهيئة التعليمية',
+    counts: { sun: 0, mon: 0, tue: 0, wed: 0, thu: 0 },
+    color: 'amber',
+    iconName: 'fingerprint',
+  },
+  {
+    id: 'support_ticket_issue',
+    number: 38,
+    name: 'ابلاغ عن مشكله ( نظام دعم المستفيدين)',
+    shortDesc: 'رفع ومتابعة بلاغات الأعطال والدعم الفني عبر نظام دعم المستفيدين',
+    counts: { sun: 0, mon: 0, tue: 0, wed: 0, thu: 0 },
+    color: 'indigo',
+    iconName: 'alert-triangle',
+  },
+  {
+    id: 'official_agency_letters',
+    number: 39,
+    name: 'كتب المخاطبة للجهات',
+    shortDesc: 'إعداد وتوجيه الكتب والمراسلات الرسمية للجهات والإدارات المختصة',
+    counts: { sun: 0, mon: 0, tue: 0, wed: 0, thu: 0 },
+    color: 'blue',
+    iconName: 'file-check',
+  },
+  {
+    id: 'resignation_withdrawal_letter',
+    number: 40,
+    name: 'كتاب سحب استقالة',
+    shortDesc: 'معاملات وكتب العدول وسحب طلب الاستقالة قبل الاعتماد النهائي',
+    counts: { sun: 0, mon: 0, tue: 0, wed: 0, thu: 0 },
+    color: 'emerald',
+    iconName: 'clipboard',
+  },
+  {
+    id: 'biometric_transfer',
+    number: 41,
+    name: 'نقل البصمة',
+    shortDesc: 'نقل ملف وسجل بصمة الموظف أو المعلم بين مراكز العمل والمدارس',
+    counts: { sun: 0, mon: 0, tue: 0, wed: 0, thu: 0 },
+    color: 'teal',
+    iconName: 'arrow-left-right',
+  },
+  {
+    id: 'biometric_affidavits',
+    number: 42,
+    name: 'إفادات البصمة',
+    shortDesc: 'متابعة وتدقيق إفادات البصمة ومبررات عدم التبصيم اليومي',
+    counts: { sun: 0, mon: 0, tue: 0, wed: 0, thu: 0 },
+    color: 'amber',
+    iconName: 'file-check',
+  },
+  {
+    id: 'cancel_modify_leave_reduction',
+    number: 43,
+    name: 'الغاء أو تعديل (اجازه - تخفيف ساعات عمل )',
+    shortDesc: 'إجراءات إلغاء أو تعديل فترات الإجازات وقرارات تخفيف ساعات العمل',
+    counts: { sun: 0, mon: 0, tue: 0, wed: 0, thu: 0 },
+    color: 'orange',
+    iconName: 'clock',
+  },
+  {
+    id: 'define_biometric_numbers',
+    number: 44,
+    name: 'تعريف ارقام البصمة',
+    shortDesc: 'إدراج وتعريف أرقام البصمة الجديدة للموظفين والمعلمين بالنظام',
+    counts: { sun: 0, mon: 0, tue: 0, wed: 0, thu: 0 },
+    color: 'blue',
+    iconName: 'fingerprint',
+  },
+  {
+    id: 'modify_cancel_decisions',
+    number: 45,
+    name: 'تعديل أو الغاء القرارات',
+    shortDesc: 'مراجعة وتحديث أو إلغاء القرارات الإدارية الصادرة مسبقاً',
+    counts: { sun: 0, mon: 0, tue: 0, wed: 0, thu: 0 },
+    color: 'rose',
+    iconName: 'file-check',
+  },
+  {
+    id: 'annual_transfer_biometric_move',
+    number: 46,
+    name: 'نقل البصمة لجميع قرارات النقل بداية العام',
+    shortDesc: 'معالجة نقل البصمات الجماعي لقرارات النقل السنوي مع بداية العام الدراسي',
+    counts: { sun: 0, mon: 0, tue: 0, wed: 0, thu: 0 },
+    color: 'violet',
+    iconName: 'arrow-left-right',
+  },
+  {
+    id: 'staff_linking',
+    number: 47,
+    name: 'ربط العاملين',
+    shortDesc: 'ربط الموظفين والعاملين الإداريين والفنيين بجهات ومراكز العمل',
+    counts: { sun: 0, mon: 0, tue: 0, wed: 0, thu: 0 },
+    color: 'indigo',
+    iconName: 'users',
+  },
+  {
+    id: 'biometric_calibration',
+    number: 48,
+    name: 'ضبط البصمة',
+    shortDesc: 'ضبط ومزامنة مواعيد وإعدادات أجهزة وسجلات البصمة',
+    counts: { sun: 0, mon: 0, tue: 0, wed: 0, thu: 0 },
+    color: 'amber',
+    iconName: 'fingerprint',
+  },
+  {
+    id: 'residency_renewal',
+    number: 49,
+    name: 'تجديد الإقامة',
+    shortDesc: 'معاملات وكتب تجديد الإقامة للهيئة التعليمية والإدارية غير الكويتية',
+    counts: { sun: 0, mon: 0, tue: 0, wed: 0, thu: 0 },
+    color: 'teal',
+    iconName: 'clipboard',
+  },
+  {
+    id: 'data_transfer',
+    number: 50,
+    name: 'نقل البيانات',
+    shortDesc: 'ترحيل ونقل البيانات الوظيفية وسجلات الدوام بين الإدارات والنظم',
+    counts: { sun: 0, mon: 0, tue: 0, wed: 0, thu: 0 },
+    color: 'blue',
+    iconName: 'arrow-left-right',
+  },
+  {
+    id: 'data_update',
+    number: 51,
+    name: 'تحديث البيانات',
+    shortDesc: 'تحديث البيانات الأساسية والمؤهلات وأرقام الهواتف ومراكز العمل',
+    counts: { sun: 0, mon: 0, tue: 0, wed: 0, thu: 0 },
+    color: 'emerald',
+    iconName: 'user-check',
+  },
+  {
+    id: 'exit_permits',
+    number: 52,
+    name: 'الخروجيات',
+    shortDesc: 'إصدار واعتماد خروجيات السفر والإجازات الدورية للموظفين',
+    counts: { sun: 0, mon: 0, tue: 0, wed: 0, thu: 0 },
+    color: 'violet',
+    iconName: 'plane',
   },
 ];
 
@@ -109,17 +547,58 @@ export const EmployeeWeeklyAchievementsMatrix: React.FC<EmployeeWeeklyAchievemen
   activeUser,
 }) => {
   const storageKey = `masari_weekly_achievements_${activeUser.id}`;
+  const stageStorageKey = `masari_weekly_achievements_stage_${activeUser.id}`;
+
+  // Helper to ensure saved data merges newly introduced categories with zeroed defaults
+  const mergeSavedWithDefaults = (savedRaw: string | null): WeeklyAchievementItem[] => {
+    // Check if the global weekly reset command has been executed
+    const resetFlag = localStorage.getItem('masari_weekly_reset_zero_v2');
+    if (!resetFlag) {
+      localStorage.setItem('masari_weekly_reset_zero_v2', 'true');
+      const zeroed = DEFAULT_ACHIEVEMENTS_MATRIX.map((item) => ({
+        ...item,
+        counts: { sun: 0, mon: 0, tue: 0, wed: 0, thu: 0 },
+      }));
+      try {
+        localStorage.setItem(storageKey, JSON.stringify(zeroed));
+      } catch (err) {
+        console.error(err);
+      }
+      return zeroed;
+    }
+
+    if (!savedRaw) return DEFAULT_ACHIEVEMENTS_MATRIX;
+    try {
+      const parsed: WeeklyAchievementItem[] = JSON.parse(savedRaw);
+      const existingMap = new Map(parsed.map((item) => [item.id, item]));
+      return DEFAULT_ACHIEVEMENTS_MATRIX.map((defItem) => {
+        const found = existingMap.get(defItem.id);
+        if (found) {
+          return {
+            ...defItem,
+            counts: found.counts || defItem.counts,
+            name: defItem.name,
+            shortDesc: defItem.shortDesc,
+            number: defItem.number,
+          };
+        }
+        return defItem;
+      });
+    } catch {
+      return DEFAULT_ACHIEVEMENTS_MATRIX;
+    }
+  };
 
   const [matrixData, setMatrixData] = useState<WeeklyAchievementItem[]>(() => {
-    try {
-      const saved = localStorage.getItem(storageKey);
-      if (saved) {
-        return JSON.parse(saved);
-      }
-    } catch {
-      // fallback
-    }
-    return DEFAULT_ACHIEVEMENTS_MATRIX;
+    return mergeSavedWithDefaults(localStorage.getItem(storageKey));
+  });
+
+  const [stageLabel, setStageLabel] = useState<string>(() => {
+    return (
+      localStorage.getItem(stageStorageKey) ||
+      activeUser.department ||
+      'قسم الإجازات والدوام'
+    );
   });
 
   const [selectedQuickCategory, setSelectedQuickCategory] =
@@ -128,13 +607,15 @@ export const EmployeeWeeklyAchievementsMatrix: React.FC<EmployeeWeeklyAchievemen
   const [quickAmount, setQuickAmount] = useState<number>(1);
   const [showChart, setShowChart] = useState<boolean>(true);
   const [justSavedNotification, setJustSavedNotification] = useState<boolean>(false);
-  const [isPrintModalOpen, setIsPrintModalOpen] = useState<boolean>(false);
   const [isConfirmingReset, setIsConfirmingReset] = useState<boolean>(false);
   const [isConfirmingDefault, setIsConfirmingDefault] = useState<boolean>(false);
   const [resetSuccessMessage, setResetSuccessMessage] = useState<string | null>(null);
   const [categoryToReset, setCategoryToReset] = useState<CoreAchievementCategoryKey | null>(null);
+  const [isPrintModalOpen, setIsPrintModalOpen] = useState<boolean>(false);
+  const [isExportingPdf, setIsExportingPdf] = useState<boolean>(false);
+  const [printFeedbackToast, setPrintFeedbackToast] = useState<string | null>(null);
 
-  // Sync to local storage
+  // Sync matrix data & stage to localStorage
   useEffect(() => {
     try {
       localStorage.setItem(storageKey, JSON.stringify(matrixData));
@@ -143,19 +624,23 @@ export const EmployeeWeeklyAchievementsMatrix: React.FC<EmployeeWeeklyAchievemen
     }
   }, [matrixData, storageKey]);
 
-  // When switching user, reload their specific matrix data
   useEffect(() => {
     try {
-      const saved = localStorage.getItem(storageKey);
-      if (saved) {
-        setMatrixData(JSON.parse(saved));
-      } else {
-        setMatrixData(DEFAULT_ACHIEVEMENTS_MATRIX);
-      }
-    } catch {
-      setMatrixData(DEFAULT_ACHIEVEMENTS_MATRIX);
+      localStorage.setItem(stageStorageKey, stageLabel);
+    } catch (err) {
+      console.error('Failed to save stage label:', err);
     }
-  }, [activeUser.id, storageKey]);
+  }, [stageLabel, stageStorageKey]);
+
+  // When switching user, reload their specific matrix data and stage label
+  useEffect(() => {
+    setMatrixData(mergeSavedWithDefaults(localStorage.getItem(storageKey)));
+    setStageLabel(
+      localStorage.getItem(stageStorageKey) ||
+        activeUser.department ||
+        'قسم الإجازات والدوام'
+    );
+  }, [activeUser.id, activeUser.department, storageKey, stageStorageKey]);
 
   // Adjust cell count
   const handleUpdateCount = (
@@ -226,7 +711,7 @@ export const EmployeeWeeklyAchievementsMatrix: React.FC<EmployeeWeeklyAchievemen
       console.error(err);
     }
     setIsConfirmingReset(false);
-    setResetSuccessMessage('تم تصفير جميع خانات عدد الإنجازات بالمجالات الستة بنجاح (0)');
+    setResetSuccessMessage('تم تصفير جميع خانات عدد الإنجازات بنجاح (0)');
     setTimeout(() => setResetSuccessMessage(null), 3500);
   };
 
@@ -270,10 +755,6 @@ export const EmployeeWeeklyAchievementsMatrix: React.FC<EmployeeWeeklyAchievemen
     setIsConfirmingReset(true);
   };
 
-  // Print Weekly Achievement Sheet
-  const handlePrint = () => {
-    setIsPrintModalOpen(true);
-  };
 
   // Calculations
   const getItemTotal = (item: WeeklyAchievementItem): number => {
@@ -292,6 +773,36 @@ export const EmployeeWeeklyAchievementsMatrix: React.FC<EmployeeWeeklyAchievemen
 
   const grandTotal = matrixData.reduce((acc, item) => acc + getItemTotal(item), 0);
 
+  // AirPrint Trigger for iPhone, Android, and PC (completed items only > 0)
+  const handleAirPrint = () => {
+    setPrintFeedbackToast('جارٍ تجهيز التقرير الوزاري الرسمي للطباعة (A4)...');
+    triggerAirPrintDocument({
+      activeUser,
+      matrixData,
+      grandTotal,
+      stageLabel,
+      completedOnly: true,
+    });
+    setTimeout(() => setPrintFeedbackToast(null), 3500);
+  };
+
+  // Direct PDF Download Handler (official ministerial A4, completed items only > 0)
+  const handleDirectDownloadPdf = async () => {
+    setIsExportingPdf(true);
+    await downloadAchievementPdf(
+      {
+        activeUser,
+        matrixData,
+        grandTotal,
+        stageLabel,
+        completedOnly: true,
+      },
+      (msg) => setPrintFeedbackToast(msg)
+    );
+    setIsExportingPdf(false);
+    setTimeout(() => setPrintFeedbackToast(null), 4000);
+  };
+
   // Icon Resolver
   const renderItemIcon = (iconName: string, className: string = 'w-4 h-4') => {
     switch (iconName) {
@@ -303,10 +814,24 @@ export const EmployeeWeeklyAchievementsMatrix: React.FC<EmployeeWeeklyAchievemen
         return <FileCheck2 className={className} />;
       case 'fingerprint':
         return <Fingerprint className={className} />;
+      case 'alert-triangle':
+        return <AlertTriangle className={className} />;
       case 'users':
         return <Users className={className} />;
       case 'arrow-left-right':
         return <ArrowLeftRight className={className} />;
+      case 'stethoscope':
+        return <Stethoscope className={className} />;
+      case 'plane':
+        return <Plane className={className} />;
+      case 'wallet':
+        return <Wallet className={className} />;
+      case 'scale':
+        return <Scale className={className} />;
+      case 'clipboard':
+        return <ClipboardList className={className} />;
+      case 'user-check':
+        return <UserCheck className={className} />;
       default:
         return <CheckCircle2 className={className} />;
     }
@@ -347,6 +872,22 @@ export const EmployeeWeeklyAchievementsMatrix: React.FC<EmployeeWeeklyAchievemen
           text: 'text-amber-700 dark:text-amber-400',
           bar: '#d97706',
         };
+      case 'rose':
+        return {
+          bg: 'bg-rose-50 dark:bg-rose-950/40',
+          border: 'border-rose-200 dark:border-rose-800',
+          badge: 'bg-rose-100 text-rose-800 dark:bg-rose-900/60 dark:text-rose-300',
+          text: 'text-rose-700 dark:text-rose-400',
+          bar: '#e11d48',
+        };
+      case 'orange':
+        return {
+          bg: 'bg-orange-50 dark:bg-orange-950/40',
+          border: 'border-orange-200 dark:border-orange-800',
+          badge: 'bg-orange-100 text-orange-800 dark:bg-orange-900/60 dark:text-orange-300',
+          text: 'text-orange-700 dark:text-orange-400',
+          bar: '#ea580c',
+        };
       case 'indigo':
         return {
           bg: 'bg-indigo-50 dark:bg-indigo-950/40',
@@ -374,10 +915,16 @@ export const EmployeeWeeklyAchievementsMatrix: React.FC<EmployeeWeeklyAchievemen
     }
   };
 
+  const activeItems = matrixData.filter((item) => getItemTotal(item) > 0);
+  const sortedActiveItems = [...activeItems].sort((a, b) => getItemTotal(b) - getItemTotal(a));
+  const chartCategories =
+    sortedActiveItems.length > 0 ? sortedActiveItems.slice(0, 6) : matrixData.slice(0, 6);
+  const topCategoryItem = sortedActiveItems[0] || matrixData[0];
+
   // Recharts Data for Daily Breakdown
   const chartData = KUWAIT_WORK_DAYS.map((day) => {
     const entry: Record<string, any> = { day: day.label };
-    matrixData.forEach((item) => {
+    chartCategories.forEach((item) => {
       entry[item.name] = item.counts[day.key] || 0;
     });
     entry['الإجمالي_اليومي'] = getDayTotal(day.key);
@@ -385,54 +932,78 @@ export const EmployeeWeeklyAchievementsMatrix: React.FC<EmployeeWeeklyAchievemen
   });
 
   return (
-    <section className="rounded-3xl border border-emerald-300/80 dark:border-emerald-800/80 bg-white dark:bg-slate-900 p-4 sm:p-6 shadow-sm space-y-6">
+    <section className="rounded-3xl border border-emerald-300/80 dark:border-emerald-800/80 bg-white dark:bg-slate-900 p-4 sm:p-6 shadow-sm space-y-5">
       {/* Section Title & Header Actions */}
-      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-b border-slate-100 dark:border-slate-800 pb-4">
+      <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3 border-b border-slate-100 dark:border-slate-800 pb-4">
         <div className="flex items-center gap-3">
-          <div className="w-11 h-11 rounded-2xl bg-gradient-to-br from-emerald-600 via-teal-700 to-slate-900 text-white flex items-center justify-center shadow-md shadow-emerald-950/20 font-bold shrink-0">
-            <Sparkles className="w-6 h-6 text-emerald-300" />
+          <div className="w-12 h-12 rounded-2xl bg-slate-950 border-2 border-amber-400 shadow-md flex items-center justify-center p-0.5 shrink-0 overflow-hidden">
+            <img
+              src="/moe-injaz-official-logo.jpeg"
+              alt="شعار إنجاز المعتمد"
+              className="w-full h-full object-contain rounded-xl select-none"
+            />
           </div>
           <div>
-            <div className="flex items-center gap-2">
-              <h3 className="text-base sm:text-lg font-bold text-slate-900 dark:text-white">
-                رصد إنجازات الموظف الأسبوعية (الأحد إلى الخميس)
-              </h3>
-              <span className="text-[10px] font-bold px-2.5 py-0.5 rounded-full bg-emerald-100 text-emerald-800 dark:bg-emerald-950 dark:text-emerald-300 border border-emerald-300/60 dark:border-emerald-800">
-                رسمي 🇰🇼
-              </span>
-            </div>
+            <h3 className="text-base sm:text-lg font-bold text-slate-900 dark:text-white">
+              التقرير الأسبوعي لإنجازات قسم الإجازات والدوام وبنود الإنجاز الوظيفي
+            </h3>
             <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
-              توثيق البنود الستة المعتمدة لموظفي وزارة التربية والمناطق التعليمية
+              توثيق شامل لجميع البنود الأساسية والإجازات والدوام والبصمة والدعم الفني ({matrixData.length} بنداً)
             </p>
           </div>
         </div>
 
         {/* Action Buttons */}
-        <div className="flex items-center gap-2">
-          <button
-            onClick={() => setShowChart(!showChart)}
-            type="button"
-            className="px-3 py-1.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-700 text-xs font-semibold flex items-center gap-1.5 transition-colors cursor-pointer"
-            title="إظهار / إخفاء الرسم البياني"
-          >
-            <BarChart3 className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400" />
-            <span className="hidden xs:inline">{showChart ? 'إخفاء الرسم' : 'عرض الرسم'}</span>
-          </button>
-
+        <div className="flex items-center gap-2 flex-wrap">
           <button
             onClick={() => setIsPrintModalOpen(true)}
             type="button"
-            className="px-3.5 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white font-bold text-xs flex items-center gap-1.5 shadow-sm shadow-emerald-950/20 transition-all cursor-pointer"
-            title="طباعة كشف الإنجازات الأسبوعي الرسمي (A4)"
+            className="whitespace-nowrap shrink-0 px-3 py-1.5 rounded-xl bg-slate-900 hover:bg-slate-800 dark:bg-white dark:hover:bg-slate-100 text-white dark:text-slate-900 text-xs font-bold flex items-center gap-1.5 transition-colors cursor-pointer"
+            title="معاينة التقرير الوزاري الرسمي وإضافة ملاحظات قبل الطباعة"
           >
-            <Printer className="w-3.5 h-3.5" />
-            <span>طباعة الكشف الرسمي</span>
+            <Eye className="w-3.5 h-3.5 text-emerald-400 dark:text-emerald-600" />
+            <span>معاينة وطباعة احترافية</span>
+          </button>
+
+          <button
+            onClick={handleAirPrint}
+            type="button"
+            className="whitespace-nowrap shrink-0 px-2.5 py-1.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-700 text-xs font-semibold flex items-center gap-1.5 transition-colors cursor-pointer"
+            title="طباعة مباشرة مقاس A4 للبنود المنجزة فقط"
+          >
+            <Printer className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400" />
+            <span>طباعة مباشرة</span>
+          </button>
+
+          <button
+            onClick={handleDirectDownloadPdf}
+            disabled={isExportingPdf}
+            type="button"
+            className="whitespace-nowrap shrink-0 px-2.5 py-1.5 rounded-xl border border-emerald-300 dark:border-emerald-800 bg-emerald-50 dark:bg-emerald-950/40 text-emerald-700 dark:text-emerald-300 hover:bg-emerald-100 dark:hover:bg-emerald-900/60 text-xs font-semibold flex items-center gap-1.5 transition-colors cursor-pointer disabled:opacity-50"
+            title="تصدير ملخص البنود المنجزة بصيغة PDF رسمية مقاس A4"
+          >
+            {isExportingPdf ? (
+              <Loader2 className="w-3.5 h-3.5 animate-spin" />
+            ) : (
+              <FileDown className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400" />
+            )}
+            <span>{isExportingPdf ? 'جارٍ التصدير...' : 'تصدير PDF'}</span>
+          </button>
+
+          <button
+            onClick={() => setShowChart(!showChart)}
+            type="button"
+            className="whitespace-nowrap shrink-0 px-2.5 py-1.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-700 text-xs font-semibold flex items-center gap-1.5 transition-colors cursor-pointer"
+            title="إظهار / إخفاء الرسم البياني"
+          >
+            <BarChart3 className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400" />
+            <span className="hidden md:inline">{showChart ? 'إخفاء الرسم' : 'عرض الرسم'}</span>
           </button>
 
           <button
             onClick={() => setIsConfirmingDefault(true)}
             type="button"
-            className="p-1.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-500 hover:text-slate-800 dark:hover:text-slate-200 hover:bg-slate-100 transition-colors cursor-pointer"
+            className="p-1.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-500 hover:text-slate-800 dark:hover:text-slate-200 hover:bg-slate-100 transition-colors cursor-pointer shrink-0"
             title="استعادة البيانات النموذجية"
           >
             <RotateCcw className="w-4 h-4" />
@@ -440,49 +1011,141 @@ export const EmployeeWeeklyAchievementsMatrix: React.FC<EmployeeWeeklyAchievemen
         </div>
       </div>
 
-      {/* ZONE 1: خانات عدد الإنجازات بالمجالات الستة (الإجمالي الأسبوعي) */}
+      {/* Official Header Inputs Parity: الاسم + المرحلة */}
+      <div className="grid grid-cols-1 md:grid-cols-12 gap-3 p-3.5 rounded-2xl bg-slate-50 dark:bg-slate-800/50 border border-slate-200 dark:border-slate-700/80">
+        <div className="md:col-span-5 flex items-center gap-2.5">
+          <div className="w-8 h-8 rounded-xl bg-emerald-600/10 text-emerald-700 dark:text-emerald-400 flex items-center justify-center shrink-0">
+            <UserCheck className="w-4 h-4" />
+          </div>
+          <div className="min-w-0">
+            <div className="text-[11px] font-bold text-slate-500 dark:text-slate-400">الاسم المعتمد في الكشف:</div>
+            <div className="text-xs sm:text-sm font-black text-slate-900 dark:text-white truncate">
+              {activeUser.name}
+            </div>
+          </div>
+        </div>
+
+        <div className="md:col-span-7 flex flex-col sm:flex-row sm:items-center gap-2">
+          <label
+            htmlFor="achievement-stage-input"
+            className="text-xs font-bold text-slate-700 dark:text-slate-300 flex items-center gap-1.5 whitespace-nowrap shrink-0"
+          >
+            <Building2 className="w-4 h-4 text-emerald-600 dark:text-emerald-400" />
+            <span>المرحلة / القسم:</span>
+          </label>
+          <div className="flex-1 flex items-center gap-2">
+            <input
+              id="achievement-stage-input"
+              type="text"
+              value={stageLabel}
+              onChange={(e) => setStageLabel(e.target.value)}
+              list="achievement-stage-presets"
+              placeholder="اكتب المرحلة (مثل: الابتدائية / قسم الإجازات والدوام)"
+              className="w-full px-3 py-1.5 rounded-xl border border-slate-300 dark:border-slate-600 bg-white dark:bg-slate-900 text-xs font-bold text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-emerald-500/30"
+            />
+            <datalist id="achievement-stage-presets">
+              {STAGE_PRESETS.map((preset) => (
+                <option key={preset} value={preset} />
+              ))}
+            </datalist>
+            <select
+              value={STAGE_PRESETS.includes(stageLabel) ? stageLabel : ''}
+              onChange={(e) => {
+                if (e.target.value) setStageLabel(e.target.value);
+              }}
+              className="px-2.5 py-1.5 rounded-xl border border-slate-300 dark:border-slate-600 bg-white dark:bg-slate-900 text-xs font-semibold text-slate-700 dark:text-slate-200 focus:outline-none focus:ring-2 focus:ring-emerald-500/30 shrink-0"
+              title="اختيار سريع للمرحلة"
+            >
+              <option value="">اختيار سريع...</option>
+              {STAGE_PRESETS.map((preset) => (
+                <option key={preset} value={preset}>
+                  {preset}
+                </option>
+              ))}
+            </select>
+          </div>
+        </div>
+      </div>
+
+      {/* ZONE 1: شريط ملخص المؤشرات السريع وأدوات الطباعة والتصفير */}
       <div className="space-y-3">
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 pb-0.5">
           <div>
-            <div className="flex items-center gap-2">
-              <h4 className="text-xs sm:text-sm font-bold text-slate-800 dark:text-slate-200 flex items-center gap-1.5">
-                <CheckCircle2 className="w-4 h-4 text-emerald-600" />
-                <span>خانات عدد الإنجازات بالمجالات الستة (الإجمالي الأسبوعي)</span>
-              </h4>
-              <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-emerald-50 dark:bg-emerald-950/60 text-emerald-700 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-800">
-                6 مجالات
+            <h4 className="text-xs sm:text-sm font-bold text-slate-800 dark:text-slate-200 flex items-center gap-1.5 flex-wrap">
+              <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
+              <span>ملخص بنود الإنجاز الأسبوعي</span>
+              <span className="text-[11px] font-mono tabular-nums font-bold text-emerald-700 dark:text-emerald-400">
+                ({activeItems.length} منجز من أصل {matrixData.length})
               </span>
-            </div>
+            </h4>
             <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">
-              إجمالي معاملات الأسبوع التراكمية لكل بند مع إمكانية التصفير السريع
+              تقرير وزاري رسمي مقاس A4 يطبع البنود المنجزة فقط (&gt; 0) مع إمكانية إضافة ملاحظات وتصدير PDF
             </p>
           </div>
 
           <div className="flex items-center gap-2 flex-wrap">
-            <span className="text-xs font-bold text-emerald-700 dark:text-emerald-400 bg-emerald-50 dark:bg-emerald-950/60 px-3 py-1 rounded-xl border border-emerald-200 dark:border-emerald-800 font-mono">
-              مجموع الإنجاز الكلي: {grandTotal} معاملة
-            </span>
+            <button
+              type="button"
+              onClick={() => setIsPrintModalOpen(true)}
+              className="whitespace-nowrap shrink-0 px-3 py-1.5 rounded-xl bg-slate-900 hover:bg-slate-800 dark:bg-white dark:hover:bg-slate-100 text-white dark:text-slate-900 text-xs font-bold flex items-center gap-1.5 transition-colors cursor-pointer"
+              title="معاينة التقرير الرسمي A4 وإضافة ملاحظات قبل الطباعة"
+            >
+              <Eye className="w-3.5 h-3.5 text-emerald-400 dark:text-emerald-600" />
+              <span>معاينة وطباعة احترافية</span>
+            </button>
 
-            {/* خانة تصفير خانات عدد الإنجازات بالمجالات الستة */}
+            <button
+              type="button"
+              onClick={handleAirPrint}
+              className="whitespace-nowrap shrink-0 px-3 py-1.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-700 text-xs font-bold flex items-center gap-1.5 transition-colors cursor-pointer"
+              title="طباعة مباشرة مقاس A4 عبر AirPrint أو الطابعة المحلية"
+            >
+              <Printer className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400" />
+              <span>طباعة مباشرة</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={handleDirectDownloadPdf}
+              disabled={isExportingPdf}
+              className="whitespace-nowrap shrink-0 px-3 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold flex items-center gap-1.5 transition-colors cursor-pointer disabled:opacity-50"
+              title="تصدير التقرير الرسمي للبنود المنجزة بصيغة PDF"
+            >
+              {isExportingPdf ? (
+                <Loader2 className="w-3.5 h-3.5 animate-spin" />
+              ) : (
+                <FileDown className="w-3.5 h-3.5" />
+              )}
+              <span>{isExportingPdf ? 'جارٍ التصدير...' : 'تصدير PDF'}</span>
+            </button>
+
             <button
               onClick={() => setIsConfirmingReset(true)}
               type="button"
-              className="px-3 py-1.5 rounded-xl bg-rose-50 hover:bg-rose-100 dark:bg-rose-950/40 dark:hover:bg-rose-900/60 text-rose-700 dark:text-rose-300 border border-rose-200 dark:border-rose-800 text-xs font-bold flex items-center gap-1.5 transition-all shadow-xs cursor-pointer active:scale-95"
-              title="تصفير خانات عدد الإنجازات بالمجالات الستة وإعادتها إلى الصفر (0)"
+              className="whitespace-nowrap shrink-0 px-3 py-1.5 rounded-xl bg-rose-600 hover:bg-rose-700 text-white text-xs font-bold flex items-center gap-1.5 transition-colors cursor-pointer"
+              title="تصفير خانات عدد الإنجازات وإعادتها إلى الصفر (0)"
             >
               <RotateCcw className="w-3.5 h-3.5" />
-              <span>تصفير خانات الإنجازات الستة (0)</span>
+              <span>تصفير الأسبوع (0)</span>
             </button>
           </div>
         </div>
 
-        {/* Confirmation Banner for Resetting All 6 Categories */}
+        {/* تنبيه حالة الطباعة وتوليد الـ PDF */}
+        {printFeedbackToast && (
+          <div className="p-2.5 rounded-xl bg-emerald-50 dark:bg-emerald-950/60 border border-emerald-300 dark:border-emerald-800 text-emerald-800 dark:text-emerald-300 text-xs font-bold flex items-center gap-2 animate-in fade-in">
+            <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
+            <span>{printFeedbackToast}</span>
+          </div>
+        )}
+
+        {/* Confirmation Banner for Resetting All Categories */}
         {isConfirmingReset && (
           <div className="p-3.5 rounded-2xl bg-rose-50 dark:bg-rose-950/50 border border-rose-300 dark:border-rose-800 flex flex-col sm:flex-row sm:items-center justify-between gap-3 animate-in fade-in duration-150">
             <div className="flex items-center gap-2.5 text-rose-800 dark:text-rose-200 text-xs">
               <AlertCircle className="w-4 h-4 text-rose-600 shrink-0" />
               <span className="font-bold">
-                هل أنت متأكد من تصفير كافة خانات عدد الإنجازات بالمجالات الستة لهذا الأسبوع وإعادتها إلى الصفر (0)؟
+                هل أنت متأكد من تصفير كافة خانات عدد الإنجازات ببنود العمل لهذا الأسبوع وإعادتها إلى الصفر (0)؟
               </span>
             </div>
             <div className="flex items-center gap-2 justify-end shrink-0">
@@ -573,85 +1236,108 @@ export const EmployeeWeeklyAchievementsMatrix: React.FC<EmployeeWeeklyAchievemen
           </div>
         )}
 
-        {/* 6 Category Summary Cards */}
-        <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-3">
-          {matrixData.map((item) => {
-            const count = getItemTotal(item);
-            const styling = getColorClasses(item.color);
-            const percentage = grandTotal > 0 ? Math.round((count / grandTotal) * 100) : 0;
+        {/* Compact 4-Metric KPI Strip (Replaces bloated 37-card grid) */}
+        <div className="grid grid-cols-2 lg:grid-cols-4 gap-2.5">
+          <div className="p-3.5 rounded-2xl bg-emerald-50/70 dark:bg-emerald-950/30 border border-emerald-200 dark:border-emerald-800/80">
+            <div className="text-[11px] font-bold text-slate-600 dark:text-slate-400">
+              إجمالي المعاملات الأسبوعية
+            </div>
+            <div className="text-2xl font-black font-mono tabular-nums text-emerald-700 dark:text-emerald-400 mt-1">
+              {grandTotal}
+            </div>
+          </div>
 
-            return (
-              <div
-                key={item.id}
-                className={`group relative p-3.5 rounded-2xl ${styling.bg} border ${styling.border} shadow-xs flex flex-col justify-between hover:scale-[1.01] transition-all`}
-              >
-                <div className="space-y-1">
-                  <div className="flex items-center justify-between">
-                    <span className="w-6 h-6 rounded-lg bg-white/80 dark:bg-slate-800/80 flex items-center justify-center text-xs font-bold font-mono text-slate-700 dark:text-slate-300">
-                      {item.number}
-                    </span>
-                    <div className="flex items-center gap-1">
-                      {/* Individual reset button per category */}
+          <div className="p-3.5 rounded-2xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700/80">
+            <div className="text-[11px] font-bold text-slate-600 dark:text-slate-400">
+              البنود المفعّلة (غير الصفرية)
+            </div>
+            <div className="text-2xl font-black font-mono tabular-nums text-slate-900 dark:text-white mt-1">
+              {activeItems.length} <span className="text-xs font-semibold text-slate-500">/ {matrixData.length}</span>
+            </div>
+          </div>
+
+          <div className="p-3.5 rounded-2xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700/80">
+            <div className="text-[11px] font-bold text-slate-600 dark:text-slate-400">
+              متوسط الإنجاز اليومي
+            </div>
+            <div className="text-2xl font-black font-mono tabular-nums text-slate-900 dark:text-white mt-1">
+              {(grandTotal / 5).toFixed(1)}
+            </div>
+          </div>
+
+          <div className="p-3.5 rounded-2xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700/80">
+            <div className="text-[11px] font-bold text-slate-600 dark:text-slate-400">
+              أعلى بند إنجازاً هذا الأسبوع
+            </div>
+            <div className="text-xs sm:text-sm font-black text-slate-900 dark:text-white mt-2 truncate" title={topCategoryItem?.name}>
+              {grandTotal > 0 ? topCategoryItem?.name : 'لا توجد معاملات مسجلة بعد'}
+            </div>
+          </div>
+        </div>
+
+        {/* Active Non-Zero Summary Digest (Only shown when at least 1 category has counts) */}
+        {sortedActiveItems.length > 0 && (
+          <div className="p-3 rounded-2xl bg-emerald-50/40 dark:bg-emerald-950/20 border border-emerald-200/70 dark:border-emerald-800/60">
+            <div className="text-[11px] font-bold text-emerald-900 dark:text-emerald-300 mb-2">
+              البنود التي تم رصد معاملات بها ({sortedActiveItems.length}):
+            </div>
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2">
+              {sortedActiveItems.map((item) => {
+                const count = getItemTotal(item);
+                const styling = getColorClasses(item.color);
+                return (
+                  <div
+                    key={item.id}
+                    className="flex items-center justify-between gap-2 px-3 py-2 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700"
+                  >
+                    <div className="flex items-center gap-2 min-w-0">
+                      <span className={`p-1.5 rounded-lg shrink-0 ${styling.badge}`}>
+                        {renderItemIcon(item.iconName, 'w-3.5 h-3.5')}
+                      </span>
+                      <span className="text-xs font-bold text-slate-800 dark:text-slate-200 truncate">
+                        {item.number}- {item.name}
+                      </span>
+                    </div>
+                    <div className="flex items-center gap-1.5 shrink-0">
+                      <span className="text-sm font-black font-mono tabular-nums text-emerald-700 dark:text-emerald-400">
+                        {count}
+                      </span>
                       <button
                         type="button"
                         onClick={() => setCategoryToReset(item.id)}
-                        className="opacity-70 sm:opacity-0 group-hover:opacity-100 p-1 rounded-md hover:bg-rose-100 dark:hover:bg-rose-900/50 text-slate-400 hover:text-rose-600 transition-all cursor-pointer"
-                        title={`تصفير عدادات ${item.name} فقط (0)`}
+                        className="p-1 rounded-md text-slate-400 hover:text-rose-600 hover:bg-rose-50 dark:hover:bg-rose-950/50 transition-colors cursor-pointer"
+                        title={`تصفير ${item.name}`}
                       >
                         <RotateCcw className="w-3 h-3" />
                       </button>
-                      <span className={`p-1 rounded-md ${styling.badge}`}>
-                        {renderItemIcon(item.iconName, 'w-3.5 h-3.5')}
-                      </span>
                     </div>
                   </div>
-                  <h5 className="text-xs font-bold text-slate-900 dark:text-white leading-tight mt-1">
-                    {item.name}
-                  </h5>
-                </div>
-
-                <div className="mt-3 pt-2 border-t border-slate-200/50 dark:border-slate-700/50 flex items-baseline justify-between">
-                  <span className="text-2xl font-black font-mono text-slate-900 dark:text-white tabular-nums">
-                    {count}
-                  </span>
-                  <span className="text-[10px] font-bold font-mono text-slate-500 dark:text-slate-400">
-                    {percentage}%
-                  </span>
-                </div>
-              </div>
-            );
-          })}
-        </div>
+                );
+              })}
+            </div>
+          </div>
+        )}
       </div>
 
-      {/* ZONE 2: جدول أيام الأسبوع من الأحد إلى الخميس مع مجموع عدد الإنجاز */}
+      {/* ZONE 2: الجدول الموحد المرقّم (جميع الخانات الـ 37 من الأحد إلى الخميس) */}
       <div className="space-y-3">
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
           <div>
             <h4 className="text-xs sm:text-sm font-bold text-slate-800 dark:text-slate-200 flex items-center gap-1.5">
-              <Calendar className="w-4 h-4 text-emerald-600" />
-              جدول أيام الأسبوع (من الأحد إلى الخميس) مع مجموع عدد الإنجاز
+              <FileCheck2 className="w-4 h-4 text-emerald-600" />
+              <span>جدول بنود الإنجاز الوظيفي وقسم الإجازات والدوام (1 إلى {matrixData.length})</span>
             </h4>
             <p className="text-[11px] text-slate-500 dark:text-slate-400">
-              يمكنك زيادة أو إنقاص الأعداد مباشرة عبر أزرار (+ / -) أو كتابة الرقم يدوياً في الخانة
+              يمكنك زيادة أو إنقاص الأعداد مباشرة عبر أزرار (+ / -) أو كتابة الرقم يدوياً في أي خانة
             </p>
           </div>
 
           <div className="flex items-center gap-2 self-start sm:self-auto">
             <button
-              onClick={() => setIsPrintModalOpen(true)}
-              type="button"
-              className="px-2.5 py-1 rounded-lg bg-emerald-50 hover:bg-emerald-100 dark:bg-emerald-950/60 dark:hover:bg-emerald-900/60 text-emerald-800 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-800 text-[11px] font-bold flex items-center gap-1.5 transition-colors cursor-pointer"
-              title="معاينة وطباعة جدول الإنجازات الأسبوعي"
-            >
-              <Printer className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400" />
-              <span>خيار الطباعة</span>
-            </button>
-            <button
               onClick={handleClearAll}
               type="button"
-              className="px-2.5 py-1 rounded-lg border border-rose-200 dark:border-rose-900/60 bg-rose-50/60 hover:bg-rose-100 dark:bg-rose-950/40 text-rose-700 dark:text-rose-300 text-[11px] font-bold flex items-center gap-1 transition-colors cursor-pointer"
-              title="تصفير عدادات الأسبوع للبنود الستة"
+              className="whitespace-nowrap shrink-0 px-2.5 py-1 rounded-lg border border-rose-200 dark:border-rose-900/60 bg-rose-50/60 hover:bg-rose-100 dark:bg-rose-950/40 text-rose-700 dark:text-rose-300 text-[11px] font-bold flex items-center gap-1 transition-colors cursor-pointer"
+              title="تصفير عدادات الأسبوع لكافة بنود العمل"
             >
               <RotateCcw className="w-3 h-3" />
               <span>تصفير عدادات الأسبوع (0)</span>
@@ -659,18 +1345,18 @@ export const EmployeeWeeklyAchievementsMatrix: React.FC<EmployeeWeeklyAchievemen
           </div>
         </div>
 
-        {/* The Matrix Table */}
-        <div className="overflow-x-auto rounded-2xl border border-slate-200 dark:border-slate-800 shadow-sm bg-white dark:bg-slate-900">
+        {/* The Unified Numbered Matrix Table */}
+        <div className="overflow-x-auto max-h-[680px] overflow-y-auto rounded-2xl border border-slate-200 dark:border-slate-800 shadow-sm bg-white dark:bg-slate-900">
           <table className="w-full text-right border-collapse text-xs">
-            <thead>
-              <tr className="bg-slate-50/90 dark:bg-slate-800/80 border-b border-slate-200 dark:border-slate-800 text-slate-700 dark:text-slate-300">
-                <th className="py-3 px-3 sm:px-4 font-bold text-xs min-w-[150px]">
-                  بند الإنجاز الوظيفي
+            <thead className="sticky top-0 z-10">
+              <tr className="bg-slate-100 dark:bg-slate-800 border-b border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 shadow-2xs">
+                <th className="py-3 px-3 sm:px-4 font-bold text-xs min-w-[210px]">
+                  نوع الإجازة / بند الإنجاز الوظيفي
                 </th>
                 {KUWAIT_WORK_DAYS.map((day) => (
                   <th
                     key={day.key}
-                    className="py-3 px-2 sm:px-3 text-center font-bold text-xs min-w-[78px]"
+                    className="py-3 px-2 sm:px-3 text-center font-bold text-xs min-w-[84px]"
                   >
                     <div>{day.label}</div>
                     <span className="text-[9px] font-normal text-slate-400">
@@ -678,8 +1364,8 @@ export const EmployeeWeeklyAchievementsMatrix: React.FC<EmployeeWeeklyAchievemen
                     </span>
                   </th>
                 ))}
-                <th className="py-3 px-3 sm:px-4 text-center font-bold text-xs bg-emerald-50 dark:bg-emerald-950/40 text-emerald-900 dark:text-emerald-200 min-w-[95px]">
-                  مجموع الإنجاز
+                <th className="py-3 px-3 sm:px-4 text-center font-bold text-xs bg-emerald-50 dark:bg-emerald-950/70 text-emerald-900 dark:text-emerald-200 min-w-[105px]">
+                  المجموع
                 </th>
               </tr>
             </thead>
@@ -691,19 +1377,26 @@ export const EmployeeWeeklyAchievementsMatrix: React.FC<EmployeeWeeklyAchievemen
                 return (
                   <tr
                     key={item.id}
-                    className="hover:bg-slate-50/70 dark:hover:bg-slate-800/40 transition-colors"
+                    className={`transition-colors ${
+                      rowTotal > 0
+                        ? 'bg-emerald-50/40 dark:bg-emerald-950/20 hover:bg-emerald-50/70 dark:hover:bg-emerald-950/35'
+                        : 'hover:bg-slate-50/70 dark:hover:bg-slate-800/40'
+                    }`}
                   >
                     {/* Item Name & Number */}
-                    <td className="py-2.5 px-3 sm:px-4">
-                      <div className="flex items-center gap-2">
-                        <span className="w-5 h-5 rounded-md bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 text-[10px] font-bold font-mono flex items-center justify-center shrink-0">
+                    <td className="py-2 px-3 sm:px-4">
+                      <div className="flex items-center gap-2.5">
+                        <span className="w-6 h-6 rounded-md bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300 text-[11px] font-bold font-mono tabular-nums flex items-center justify-center shrink-0">
                           {item.number}
                         </span>
-                        <div>
-                          <div className="flex items-center gap-1.5 font-bold text-slate-900 dark:text-white">
-                            <span>{item.name}</span>
+                        <span className={`p-1 rounded-md shrink-0 hidden sm:inline-flex ${styling.badge}`}>
+                          {renderItemIcon(item.iconName, 'w-3.5 h-3.5')}
+                        </span>
+                        <div className="min-w-0">
+                          <div className="font-bold text-slate-900 dark:text-white leading-snug">
+                            {item.name}
                           </div>
-                          <p className="text-[10px] text-slate-400 leading-tight hidden sm:block max-w-[210px] truncate">
+                          <p className="text-[10px] text-slate-500 dark:text-slate-400 leading-tight hidden sm:block max-w-[250px] truncate">
                             {item.shortDesc}
                           </p>
                         </div>
@@ -750,29 +1443,62 @@ export const EmployeeWeeklyAchievementsMatrix: React.FC<EmployeeWeeklyAchievemen
                       );
                     })}
 
-                    {/* Row Total (مجموع عدد إنجاز البند) */}
-                    <td className="py-2.5 px-3 sm:px-4 text-center bg-emerald-50/50 dark:bg-emerald-950/20">
-                      <span className="font-black font-mono text-emerald-700 dark:text-emerald-400 text-sm tabular-nums">
-                        {rowTotal}
-                      </span>
+                    {/* Row Total + Per-Row Reset */}
+                    <td className="py-2 px-3 sm:px-4 text-center bg-emerald-50/50 dark:bg-emerald-950/20">
+                      <div className="inline-flex items-center justify-center gap-1.5">
+                        <span className="font-black font-mono text-emerald-700 dark:text-emerald-400 text-sm tabular-nums">
+                          {rowTotal}
+                        </span>
+                        {rowTotal > 0 && (
+                          <button
+                            type="button"
+                            onClick={() => setCategoryToReset(item.id)}
+                            className="p-1 rounded-md text-slate-400 hover:text-rose-600 hover:bg-rose-50 dark:hover:bg-rose-950/60 transition-colors cursor-pointer"
+                            title={`تصفير عدادات ${item.name} فقط (0)`}
+                          >
+                            <RotateCcw className="w-3 h-3" />
+                          </button>
+                        )}
+                      </div>
                     </td>
                   </tr>
                 );
               })}
             </tbody>
 
-            {/* Table Footer: مجموع الإنجاز الكلي فقط دون مجاميع الأيام */}
+            {/* Table Footer: مجموع المعاملات اليومية لكل يوم + الإجمالي العام */}
             <tfoot>
-              <tr className="bg-slate-100/80 dark:bg-slate-800/90 border-t-2 border-slate-200 dark:border-slate-700 font-bold text-slate-900 dark:text-white">
-                <td colSpan={6} className="py-3 px-4 text-left text-xs font-bold text-slate-700 dark:text-slate-300">
-                  <span className="flex items-center justify-end gap-2 text-xs font-bold text-slate-900 dark:text-white">
+              {/* Row 1: مجاميع الأيام الفردية (الأحد إلى الخميس) */}
+              <tr className="bg-slate-100/90 dark:bg-slate-800/90 border-t-2 border-slate-300 dark:border-slate-700 font-bold text-slate-800 dark:text-slate-200 text-xs">
+                <td className="py-2.5 px-3 sm:px-4 text-right font-black text-slate-900 dark:text-white">
+                  مجموع المعاملات اليومية:
+                </td>
+                {KUWAIT_WORK_DAYS.map((day) => {
+                  const dayTotal = getDayTotal(day.key);
+                  return (
+                    <td
+                      key={day.key}
+                      className="py-2.5 px-1 text-center bg-slate-200/60 dark:bg-slate-800 font-mono font-black text-xs sm:text-sm text-slate-950 dark:text-white tabular-nums border-x border-slate-200 dark:border-slate-700/60"
+                    >
+                      {dayTotal}
+                    </td>
+                  );
+                })}
+                <td className="py-2.5 px-3 text-center bg-emerald-100/60 dark:bg-emerald-950/40 text-emerald-900 dark:text-emerald-300 font-mono font-bold text-xs">
+                  —
+                </td>
+              </tr>
+
+              {/* Row 2: الإجمالي العام لجميع بنود الإنجاز */}
+              <tr className="bg-slate-200/80 dark:bg-slate-800 border-t-2 border-slate-900 dark:border-slate-600 font-black text-slate-950 dark:text-white">
+                <td colSpan={6} className="py-3 px-4 text-left text-xs font-black">
+                  <span className="flex items-center justify-end gap-2 text-xs font-black text-slate-900 dark:text-white">
                     <CheckCircle2 className="w-4 h-4 text-emerald-600" />
-                    المجموع الكلي للإنجازات:
+                    المجموع الكلي للإنجازات الأسبوعية:
                   </span>
                 </td>
 
-                {/* Grand Total Cell aligned with مجموع الإنجاز column */}
-                <td className="py-3 px-3 sm:px-4 text-center bg-emerald-600 text-white">
+                <td className="py-3 px-3 sm:px-4 text-center bg-emerald-600 text-white shadow-xs">
                   <div className="flex flex-col items-center justify-center">
                     <span className="text-[9px] uppercase tracking-wider text-emerald-100 font-bold">
                       مجموع الإنجاز
@@ -918,12 +1644,14 @@ export const EmployeeWeeklyAchievementsMatrix: React.FC<EmployeeWeeklyAchievemen
                 <Legend
                   wrapperStyle={{ fontSize: '11px', paddingTop: '10px' }}
                 />
-                <Bar dataKey="التكاليف" fill="#059669" radius={[4, 4, 0, 0]} />
-                <Bar dataKey="تخفيف ساعات العمل" fill="#0d9488" radius={[4, 4, 0, 0]} />
-                <Bar dataKey="الاستئذانات" fill="#2563eb" radius={[4, 4, 0, 0]} />
-                <Bar dataKey="بصمة تواجد" fill="#d97706" radius={[4, 4, 0, 0]} />
-                <Bar dataKey="ربط المعلمين" fill="#4f46e5" radius={[4, 4, 0, 0]} />
-                <Bar dataKey="نقل المعلمين" fill="#7c3aed" radius={[4, 4, 0, 0]} />
+                {chartCategories.map((cat) => (
+                  <Bar
+                    key={cat.id}
+                    dataKey={cat.name}
+                    fill={getColorClasses(cat.color).bar}
+                    radius={[4, 4, 0, 0]}
+                  />
+                ))}
               </BarChart>
             </ResponsiveContainer>
           </div>
@@ -935,7 +1663,7 @@ export const EmployeeWeeklyAchievementsMatrix: React.FC<EmployeeWeeklyAchievemen
         <div className="flex items-center gap-2">
           <Info className="w-4 h-4 text-emerald-600 shrink-0" />
           <span className="text-[11px] leading-snug">
-            يتم تحديث هذا الجدول تلقائياً في ملف الموظف ({activeUser.name}) ويدعم تقارير التقييم السنوي لديوان الخدمة المدنية ووزارة التربية.
+            يتم تحديث هذا الجدول تلقائياً في ملف الموظف ({activeUser.name}) ضمن مرحلة ({stageLabel || 'قسم الإجازات والدوام'}) ويدعم تقارير التقييم والطباعة متعددة الصفحات.
           </span>
         </div>
         <span className="text-[10px] font-mono font-bold shrink-0 bg-white dark:bg-slate-900 px-2 py-0.5 rounded-md border border-emerald-200 dark:border-emerald-800">
@@ -943,13 +1671,14 @@ export const EmployeeWeeklyAchievementsMatrix: React.FC<EmployeeWeeklyAchievemen
         </span>
       </div>
 
-      {/* Official Weekly Achievements Print Modal */}
-      <WeeklyAchievementsPrintModal
+      {/* Preview & Print Modal for AirPrint & PDF */}
+      <AchievementMatrixPrintModal
         isOpen={isPrintModalOpen}
         onClose={() => setIsPrintModalOpen(false)}
         activeUser={activeUser}
         matrixData={matrixData}
         grandTotal={grandTotal}
+        stageLabel={stageLabel}
       />
     </section>
   );

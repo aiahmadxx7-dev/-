@@ -39,9 +39,9 @@ export interface ThemeConfig {
 export const THEME_CONFIGS: Record<ThemeId, ThemeConfig> = {
   'kuwait-emerald': {
     id: 'kuwait-emerald',
-    nameAr: 'الزمردي الكويتي الملكي',
-    taglineAr: 'الهوية الرسمية لدولة الكويت والمؤسسات الحكومية والتربوية',
-    badgeAr: 'الافتراضي الحكومي',
+    nameAr: 'الزمردي الملكي',
+    taglineAr: 'الهوية البصرية لمنظومة إنجاز — العاصمة للعمل المؤسسي والإداري',
+    badgeAr: 'الافتراضي',
     previewColors: {
       primary: '#059669',
       secondary: '#0f766e',

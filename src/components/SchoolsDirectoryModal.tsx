@@ -5,7 +5,8 @@
 
 import React, { useState } from 'react';
 import { SchoolItem, SchoolStageType, KUWAIT_EDUCATIONAL_DISTRICTS, SCHOOL_STAGES } from '../types.ts';
-import { X, School, Plus, Trash2, Building, Search, Check, Lock, Crown } from 'lucide-react';
+import { X, School, Plus, Trash2, Search, Check, Lock, Crown, Building, ArrowLeft } from 'lucide-react';
+
 import { addSchool, deleteSchool } from '../utils/storage.ts';
 
 interface SchoolsDirectoryModalProps {
@@ -15,6 +16,7 @@ interface SchoolsDirectoryModalProps {
   isAdmin?: boolean;
   onSchoolsChanged: () => void;
   onSelectSchool?: (schoolName: string, stage: SchoolStageType, district: string) => void;
+  onOpenSchoolsDbModal?: () => void;
 }
 
 export const SchoolsDirectoryModal: React.FC<SchoolsDirectoryModalProps> = ({
@@ -24,7 +26,9 @@ export const SchoolsDirectoryModal: React.FC<SchoolsDirectoryModalProps> = ({
   isAdmin = false,
   onSchoolsChanged,
   onSelectSchool,
+  onOpenSchoolsDbModal,
 }) => {
+
   const [activeStage, setActiveStage] = useState<SchoolStageType>('ابتدائي');
   const [newSchoolName, setNewSchoolName] = useState('');
   const [newDistrict, setNewDistrict] = useState<string>('منطقة العاصمة التعليمية');
@@ -74,7 +78,7 @@ export const SchoolsDirectoryModal: React.FC<SchoolsDirectoryModalProps> = ({
                 دليل المدارس حسب المراحل التعليمية
               </h3>
               <p className="text-xs text-slate-500 dark:text-slate-400">
-                إدارة وإضافة أسماء المدارس تحت كل مرحلة في دولة الكويت
+                إدارة واستعراض أسماء المدارس تحت كل مرحلة في العاصمة
               </p>
             </div>
           </div>
@@ -87,7 +91,34 @@ export const SchoolsDirectoryModal: React.FC<SchoolsDirectoryModalProps> = ({
         </div>
 
         <div className="p-4 sm:p-5 space-y-4 max-h-[75vh] overflow-y-auto">
+          {/* Quick Access to Official DB Numbers */}
+          {onOpenSchoolsDbModal && (
+            <div className="p-3.5 rounded-2xl bg-gradient-to-r from-emerald-600 to-teal-700 text-white flex items-center justify-between gap-3 shadow-md">
+              <div className="flex items-center gap-2.5">
+                <span className="w-8 h-8 rounded-xl bg-white/20 flex items-center justify-center">
+                  <Building className="w-4 h-4 text-white" />
+                </span>
+                <div>
+                  <h4 className="text-xs font-bold">ملف أرقام القواعد المدرسية الرسمية (DB_No)</h4>
+                  <p className="text-[10px] text-emerald-100">بحث فوري برقم القاعدة أو اسم المدرسة والمرحلة</p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => {
+                  onClose();
+                  onOpenSchoolsDbModal();
+                }}
+                className="px-3 py-1.5 rounded-xl bg-white text-emerald-800 text-xs font-bold hover:bg-emerald-50 transition-colors shadow-sm flex items-center gap-1 cursor-pointer"
+              >
+                <span>فتح الدليل</span>
+                <ArrowLeft className="w-3.5 h-3.5" />
+              </button>
+            </div>
+          )}
+
           {/* 4 Stages Tabs */}
+
           <div className="grid grid-cols-4 gap-1.5 p-1 bg-slate-100 dark:bg-slate-800 rounded-2xl">
             {SCHOOL_STAGES.map((stage) => {
               const isActive = activeStage === stage;
@@ -112,7 +143,6 @@ export const SchoolsDirectoryModal: React.FC<SchoolsDirectoryModalProps> = ({
           </div>
 
           {/* Add School Form for this active stage */}
-          {/* Header Title with Admin indicator */}
           {isAdmin ? (
             <form
               onSubmit={handleAddSchool}
@@ -165,7 +195,7 @@ export const SchoolsDirectoryModal: React.FC<SchoolsDirectoryModalProps> = ({
           ) : (
             <div className="p-3 rounded-2xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700/80 text-xs text-slate-600 dark:text-slate-300 flex items-center gap-2">
               <Lock className="w-4 h-4 text-amber-500 shrink-0" />
-              <span>وضع الاستعراض والاختيار: إضافة أو حذف المدارس محصورة بمدير النظام <strong>أحمد ناجي الحبيشي</strong>. يمكنك اختيار المدارس لمهامك اليومية.</span>
+              <span>وضع الاستعراض والاختيار: إضافة أو حذف المدارس محصورة بمدير النظام <strong>المعتمد</strong>. يمكنك اختيار المدارس لمهامك اليومية.</span>
             </div>
           )}
 

@@ -14,7 +14,6 @@ import {
   Trash2,
   TrendingUp,
   FileCheck2,
-  Printer,
   BarChart3,
   CheckCircle,
   Clock,
@@ -69,17 +68,13 @@ export const AchievementsView: React.FC<AchievementsViewProps> = ({
       ? achievements
       : achievements.filter((a) => a.category === selectedCategory);
 
-  const handlePrintSummary = () => {
-    window.print();
-  };
-
-  // Weekly Completion Data (Kuwait Official Work Week: Sunday to Thursday + Weekend)
+  // Weekly Completion Data (Kuwait Official Work Week: Sunday to Thursday) - Zeroed
   const weeklyCompletionData = [
-    { day: 'الأحد', مهام_منجزة: 6, مهام_مطلوبة: 7, نسبة_الإنجاز: 86, معاملات: 14 },
-    { day: 'الإثنين', مهام_منجزة: 8, مهام_مطلوبة: 8, نسبة_الإنجاز: 100, معاملات: 19 },
-    { day: 'الثلاثاء', مهام_منجزة: 7, مهام_مطلوبة: 8, نسبة_الإنجاز: 88, معاملات: 16 },
-    { day: 'الأربعاء', مهام_منجزة: 9, مهام_مطلوبة: 10, نسبة_الإنجاز: 90, معاملات: 22 },
-    { day: 'الخميس', مهام_منجزة: 8, مهام_مطلوبة: 8, نسبة_الإنجاز: 100, معاملات: 18 },
+    { day: 'الأحد', مهام_منجزة: 0, مهام_مطلوبة: 0, نسبة_الإنجاز: 0, معاملات: 0 },
+    { day: 'الإثنين', مهام_منجزة: 0, مهام_مطلوبة: 0, نسبة_الإنجاز: 0, معاملات: 0 },
+    { day: 'الثلاثاء', مهام_منجزة: 0, مهام_مطلوبة: 0, نسبة_الإنجاز: 0, معاملات: 0 },
+    { day: 'الأربعاء', مهام_منجزة: 0, مهام_مطلوبة: 0, نسبة_الإنجاز: 0, معاملات: 0 },
+    { day: 'الخميس', مهام_منجزة: 0, مهام_مطلوبة: 0, نسبة_الإنجاز: 0, معاملات: 0 },
   ];
 
   // Monthly Completion Data (Tracking progress across academic/fiscal months)
@@ -110,15 +105,6 @@ export const AchievementsView: React.FC<AchievementsViewProps> = ({
           </p>
         </div>
         <div className="flex items-center gap-2">
-          <button
-            onClick={handlePrintSummary}
-            type="button"
-            className="p-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-300 hover:bg-slate-100 transition-colors cursor-pointer"
-            title="طباعة تقرير الإنجازات"
-            aria-label="طباعة التقرير"
-          >
-            <Printer className="w-4 h-4" />
-          </button>
           <button
             onClick={onOpenAchievementModal}
             type="button"
@@ -158,7 +144,9 @@ export const AchievementsView: React.FC<AchievementsViewProps> = ({
       </section>
 
       {/* Employee Weekly Achievements Matrix (Sunday to Thursday Table & 6 Core Categories) */}
-      <EmployeeWeeklyAchievementsMatrix activeUser={activeUser} />
+      <EmployeeWeeklyAchievementsMatrix
+        activeUser={activeUser}
+      />
 
       {/* NEW SECTION: Recharts Completion Rates (Weekly & Monthly) */}
       <section className="rounded-3xl border border-emerald-200 dark:border-emerald-900/50 bg-white dark:bg-slate-900 p-4 sm:p-5 shadow-sm space-y-4">

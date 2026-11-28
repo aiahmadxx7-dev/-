@@ -2,11 +2,111 @@
 <html lang="ar" dir="rtl">
   <head>
     <meta charset="UTF-8" />
-    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" />
-    <title>إنجـــاز | مهام وإنجازات الموظف - الكويت</title>
-    <meta name="description" content="تطبيق إنجـــاز المتكامل لمتابعة مهام العمل اليومية، سجل الإنجازات المهنية، مواقيت الصلاة لدولة الكويت، والنشرات والقرارات الإدارية مع حفظ البيانات لكل موظف." />
-    <meta property="og:title" content="إنجـــاز | مهام وإنجازات الموظف - الكويت" />
-    <meta property="og:description" content="تطبيق إنجـــاز المتكامل لمتابعة مهام العمل اليومية، سجل الإنجازات المهنية، مواقيت الصلاة لدولة الكويت، والنشرات والقرارات الإدارية مع حفظ البيانات لكل موظف." />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+    <script>
+      (function () {
+        var NativeWS = window.WebSocket;
+        if (!NativeWS) return;
+
+        class VirtualHmrWebSocket extends EventTarget {
+          constructor(url, protocols) {
+            super();
+            var isHmr = (protocols === 'vite-hmr') ||
+                        (Array.isArray(protocols) && protocols.indexOf('vite-hmr') !== -1) ||
+                        (typeof url === 'string' && (url.indexOf('token=') !== -1 || url.indexOf('vite') !== -1));
+            if (!isHmr) {
+              return new NativeWS(url, protocols);
+            }
+            this.url = String(url);
+            this.readyState = 1; // WebSocket.OPEN
+            this.CONNECTING = 0;
+            this.OPEN = 1;
+            this.CLOSING = 2;
+            this.CLOSED = 3;
+            this.binaryType = 'blob';
+            this.bufferedAmount = 0;
+            this.extensions = '';
+            this.protocol = Array.isArray(protocols) ? (protocols[0] || 'vite-hmr') : (protocols || 'vite-hmr');
+            this.onopen = null;
+            this.onclose = null;
+            this.onerror = null;
+            this.onmessage = null;
+
+            setTimeout(() => {
+              if (this.readyState === 1) {
+                var openEvt = new Event('open');
+                this.dispatchEvent(openEvt);
+                if (typeof this.onopen === 'function') {
+                  this.onopen(openEvt);
+                }
+              }
+            }, 0);
+          }
+
+          send() {}
+
+          close(code, reason) {
+            this.readyState = 3;
+            var closeEvt;
+            try {
+              closeEvt = new CloseEvent('close', { wasClean: true, code: code || 1000, reason: reason || '' });
+            } catch (e) {
+              closeEvt = new Event('close');
+            }
+            this.dispatchEvent(closeEvt);
+            if (typeof this.onclose === 'function') {
+              this.onclose(closeEvt);
+            }
+          }
+        }
+
+        VirtualHmrWebSocket.CONNECTING = 0;
+        VirtualHmrWebSocket.OPEN = 1;
+        VirtualHmrWebSocket.CLOSING = 2;
+        VirtualHmrWebSocket.CLOSED = 3;
+
+        window.WebSocket = VirtualHmrWebSocket;
+
+        var origConsoleError = console.error;
+        console.error = function () {
+          var str = '';
+          for (var i = 0; i < arguments.length; i++) {
+            var a = arguments[i];
+            str += ' ' + (a && (a.message || a.stack) ? (a.message + ' ' + a.stack) : String(a));
+          }
+          if (str.indexOf('WebSocket') !== -1 || str.indexOf('[vite] failed to connect') !== -1 || str.indexOf('closed without opened') !== -1) {
+            return;
+          }
+          origConsoleError.apply(console, arguments);
+        };
+
+        window.addEventListener('error', function (event) {
+          var msg = (event && (event.message || (event.error && (event.error.message || event.error.stack)))) || '';
+          if (msg.indexOf('WebSocket') !== -1 || msg.indexOf('closed without opened') !== -1) {
+            event.preventDefault();
+            event.stopImmediatePropagation();
+            return true;
+          }
+        }, true);
+
+        window.addEventListener('unhandledrejection', function (event) {
+          var reason = event && event.reason;
+          var msg = (reason && (reason.message || reason.stack || String(reason))) || '';
+          if (msg.indexOf('WebSocket') !== -1 || msg.indexOf('closed without opened') !== -1) {
+            event.preventDefault();
+            event.stopImmediatePropagation();
+            return true;
+          }
+        }, true);
+      })();
+    </script>
+    <title>إنجـــاز | منصة مهام وإنجازات الموظف - العاصمة</title>
+    <meta name="description" content="تطبيق إنجـــاز بالعاصمة لمتابعة مهام العمل اليومية، سجل الإنجازات المهنية، ودليل المدارس." />
+    <meta name="copyright" content="جميع الحقوق محفوظة © 2024-2026 العاصمة | منظومة إنجاز" />
+    <meta name="author" content="العاصمة | منظومة إنجاز" />
+    <meta name="publisher" content="العاصمة" />
+    <meta property="og:title" content="إنجـــاز | منصة مهام وإنجازات الموظف - العاصمة" />
+    <meta property="og:description" content="تطبيق إنجـــاز بالعاصمة لمتابعة مهام العمل اليومية، سجل الإنجازات المهنية، ودليل المدارس." />
     <meta property="og:type" content="website" />
     <meta name="twitter:card" content="summary_large_image" />
     <meta name="apple-mobile-web-app-capable" content="yes" />
@@ -16,8 +116,15 @@
     <meta name="mobile-web-app-capable" content="yes" />
     <meta name="theme-color" content="#059669" />
     <link rel="icon" type="image/svg+xml" href="/icon.svg" />
-    <link rel="alternate icon" href="/favicon.ico" />
+    <link rel="icon" type="image/x-icon" href="/favicon.ico" />
+    <link rel="icon" type="image/png" sizes="192x192" href="/pwa-192x192.png" />
+    <link rel="icon" type="image/png" sizes="512x512" href="/pwa-512x512.png" />
     <link rel="apple-touch-icon" href="/apple-touch-icon.png" />
+    <link rel="apple-touch-icon" sizes="180x180" href="/apple-touch-icon.png" />
+    <link rel="apple-touch-icon" sizes="192x192" href="/pwa-192x192.png" />
+    <link rel="apple-touch-icon" sizes="512x512" href="/pwa-512x512.png" />
+    <meta property="og:image" content="/pwa-512x512.png" />
+    <meta name="twitter:image" content="/pwa-512x512.png" />
     <link rel="preconnect" href="https://fonts.googleapis.com" />
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
     <link href="https://fonts.googleapis.com/css2?family=Cairo:wght@400;500;600;700;800&family=Tajawal:wght@400;500;700&display=swap" rel="stylesheet" />

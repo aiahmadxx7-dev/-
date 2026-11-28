@@ -4,7 +4,7 @@
  */
 
 import React, { useState, useMemo } from 'react';
-import { Task, Priority, TaskCategory } from '../types.ts';
+import { Task, Priority, TaskCategory, Circular } from '../types.ts';
 import {
   Plus,
   Search,
@@ -22,8 +22,12 @@ import {
   School,
   GraduationCap,
   User,
+  FileText,
+  Building,
 } from 'lucide-react';
+
 import { UserProfile } from '../types.ts';
+import { getCirculars } from '../utils/storage.ts';
 
 interface TasksViewProps {
   tasks: Task[];
@@ -34,7 +38,10 @@ interface TasksViewProps {
   onToggleSubtask: (taskId: string, subtaskId: string) => void;
   onDeleteTask: (taskId: string) => void;
   onOpenSchoolsDirectory: () => void;
+  onSelectCircular?: (circular: Circular) => void;
+  onOpenSchoolsDbModal?: () => void;
 }
+
 
 export const TasksView: React.FC<TasksViewProps> = ({
   tasks,
@@ -45,7 +52,10 @@ export const TasksView: React.FC<TasksViewProps> = ({
   onToggleSubtask,
   onDeleteTask,
   onOpenSchoolsDirectory,
+  onSelectCircular,
+  onOpenSchoolsDbModal,
 }) => {
+
   const [searchQuery, setSearchQuery] = useState('');
   const [statusFilter, setStatusFilter] = useState<'all' | 'in_progress' | 'completed' | 'urgent'>('all');
   const [categoryFilter, setCategoryFilter] = useState<string>('all');
@@ -111,8 +121,24 @@ export const TasksView: React.FC<TasksViewProps> = ({
             دليل المدارس والمراحل
           </button>
 
+
+
+          {/* Schools DB Numbers Quick Button */}
+          {onOpenSchoolsDbModal && (
+            <button
+              onClick={onOpenSchoolsDbModal}
+              type="button"
+              className="px-3 py-2 rounded-xl border border-teal-300 dark:border-teal-800 bg-teal-50/80 dark:bg-teal-950/40 text-teal-800 dark:text-teal-300 font-bold text-xs flex items-center gap-1.5 hover:bg-teal-100 dark:hover:bg-teal-900/60 active:scale-95 transition-all cursor-pointer shadow-sm"
+              title="ملف أرقام القواعد المدرسية الرسمية (DB_No)"
+            >
+              <Building className="w-4 h-4 text-teal-600" />
+              <span>أرقام القواعد (DB)</span>
+            </button>
+          )}
+
           <button
             onClick={() => onOpenTaskModal()}
+
             type="button"
             className="px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white font-medium text-xs flex items-center gap-1.5 shadow-md shadow-emerald-950/20 active:scale-95 transition-all cursor-pointer"
           >

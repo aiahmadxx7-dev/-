@@ -134,32 +134,214 @@
   padding-top: env(safe-area-inset-top, 16px);
 }
 
-/* Print optimizations for official Kuwait MOE documents */
+/* Print optimizations for official Kuwait MOE documents (iPhone, Android, Desktop) */
 @media print {
-  body {
-    background: #ffffff !important;
-    color: #000000 !important;
-    font-size: 11pt !important;
+  @page {
+    size: A4 portrait;
+    margin: 6mm 8mm 6mm 8mm;
   }
 
+  * {
+    -webkit-print-color-adjust: exact !important;
+    print-color-adjust: exact !important;
+    color-adjust: exact !important;
+  }
+
+  html,
+  body {
+    background: #ffffff !important;
+    color: #020617 !important;
+    font-size: 10.5pt !important;
+    margin: 0 !important;
+    padding: 0 !important;
+    width: 100% !important;
+    height: auto !important;
+    min-height: 100% !important;
+    overflow: visible !important;
+  }
+
+  /* Hide all app navigation, headers, footers, toolbars, and action buttons */
   nav,
   header,
-  .no-print {
+  aside,
+  footer,
+  .no-print,
+  button,
+  .print-controls-bar {
     display: none !important;
   }
 
-  .print-area {
+  /* Completely unwrap modal layout on iPhone, Android, and PC */
+  #root,
+  main,
+  .print-modal-overlay,
+  .print-modal-card {
+    position: static !important;
+    display: block !important;
+    overflow: visible !important;
+    max-height: none !important;
+    height: auto !important;
+    width: 100% !important;
+    max-width: 100% !important;
+    margin: 0 !important;
+    padding: 0 !important;
+    background: #ffffff !important;
+    backdrop-filter: none !important;
+    -webkit-backdrop-filter: none !important;
+    box-shadow: none !important;
+    border: none !important;
+    border-radius: 0 !important;
+    z-index: auto !important;
+  }
+
+  /* The printable sheet itself: strip transforms and scaling */
+  .print-area,
+  #printable-achievement-document {
     display: block !important;
     position: static !important;
     width: 100% !important;
-    padding: 0 !important;
-    margin: 0 !important;
+    max-width: 100% !important;
+    padding: 2mm 4mm !important;
+    margin: 0 auto !important;
     box-shadow: none !important;
     border: none !important;
+    background: #ffffff !important;
+    color: #020617 !important;
+    transform: none !important;
+    -webkit-transform: none !important;
+    page-break-inside: avoid !important;
+    break-inside: avoid !important;
   }
 
-  @page {
-    size: A4;
-    margin: 12mm 15mm;
+  /* Force solid high-contrast borders on all printers (iOS AirPrint, Android, PC) */
+  .print-area table,
+  #printable-achievement-document table {
+    border-collapse: collapse !important;
+    width: 100% !important;
+    margin-top: 6px !important;
+    margin-bottom: 6px !important;
+  }
+
+  .print-area table,
+  .print-area th,
+  .print-area td,
+  #printable-achievement-document table,
+  #printable-achievement-document th,
+  #printable-achievement-document td {
+    border: 1.5px solid #0f172a !important;
+    -webkit-print-color-adjust: exact !important;
+    print-color-adjust: exact !important;
+  }
+
+  /* Preserve table background fills */
+  .print-area th,
+  #printable-achievement-document th {
+    background-color: #0f172a !important;
+    color: #ffffff !important;
+  }
+
+  .print-area tr:nth-child(even),
+  #printable-achievement-document tr:nth-child(even) {
+    background-color: #f8fafc !important;
+  }
+
+  /* Ensure official Kuwait logo is sharp, scaled, and fits A4 page */
+  .print-area img,
+  #printable-achievement-document img {
+    max-width: 100% !important;
+    display: inline-block !important;
+    -webkit-print-color-adjust: exact !important;
+    print-color-adjust: exact !important;
+  }
+
+  /* Specific A4-optimized dimensions for the official emblem and seal */
+  .moe-header-logo,
+  #printable-achievement-document .moe-header-logo {
+    width: 48px !important;
+    height: 48px !important;
+    max-width: 48px !important;
+    max-height: 48px !important;
+    object-fit: contain !important;
+  }
+
+  .moe-seal-logo,
+  #printable-achievement-document .moe-seal-logo {
+    width: 42px !important;
+    height: 42px !important;
+    max-width: 42px !important;
+    max-height: 42px !important;
+    object-fit: contain !important;
   }
 }
+
+/* Helper when print is active on mobile to prevent scrolling glitches */
+body.document-print-active {
+  overflow: visible !important;
+  background-color: #ffffff !important;
+}
+
+body.document-print-active > #root > div > *:not(.print-modal-overlay) {
+  display: none !important;
+}
+
+#dedicated-print-iframe {
+  visibility: hidden;
+}
+
+@media print {
+  #dedicated-print-iframe {
+    visibility: visible !important;
+    display: block !important;
+    position: static !important;
+    width: 100% !important;
+    height: 100% !important;
+  }
+}
+
+/* Animated Notification Marquee Ticker for Kuwait Ministry of Education */
+@keyframes ticker-marquee-rtl {
+  0% {
+    transform: translateX(0);
+  }
+  100% {
+    transform: translateX(50%);
+  }
+}
+
+.animate-ticker-scroll {
+  display: flex;
+  width: max-content;
+  animation: ticker-marquee-rtl 95s linear infinite;
+  will-change: transform;
+}
+
+.ticker-duration-1 {
+  animation-duration: 24s;
+}
+
+.ticker-duration-sm {
+  animation-duration: 45s;
+}
+
+.ticker-duration-md {
+  animation-duration: 75s;
+}
+
+.ticker-duration-lg {
+  animation-duration: 105s;
+}
+
+.ticker-duration-xl {
+  animation-duration: 145s;
+}
+
+.ticker-duration-2xl {
+  animation-duration: 195s;
+}
+
+.ticker-paused,
+.animate-ticker-scroll:hover {
+  animation-play-state: paused !important;
+}
+
+

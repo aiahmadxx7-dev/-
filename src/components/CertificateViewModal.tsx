@@ -6,7 +6,8 @@
 import React from 'react';
 import { UserProfile } from '../types.ts';
 import { X, Printer, Download, Award, ShieldCheck, Sparkles } from 'lucide-react';
-import { getKuwaitGregorianDate, getKuwaitHijriDate } from '../utils/prayerTimes.ts';
+import { getKuwaitGregorianDate, getKuwaitHijriDate } from '../utils/kuwaitDates.ts';
+import { MinistryOfEducationLogo } from './MinistryOfEducationLogo.tsx';
 
 interface CertificateViewModalProps {
   isOpen: boolean;
@@ -62,18 +63,27 @@ export const CertificateViewModal: React.FC<CertificateViewModalProps> = ({
           <div className="relative w-full max-w-xl aspect-[4/3] rounded-2xl overflow-hidden shadow-2xl border-4 border-amber-500/40 bg-amber-50 text-slate-900 flex flex-col justify-between p-6 sm:p-8 select-none">
             {/* Background Image Texture */}
             <img
-              src="/src/assets/images/employee_achievement_cert_1793636435186.jpg"
+              src="/employee_achievement_cert_1793636435186.jpg"
               alt="إطار شهادة التقدير والتفوق"
               className="absolute inset-0 w-full h-full object-cover opacity-30 pointer-events-none"
               referrerPolicy="no-referrer"
             />
 
-            {/* Certificate Header */}
+            {/* Certificate Header with Ministry Emblem */}
             <div className="relative text-center space-y-1">
+              <div className="flex justify-center mb-1">
+                <div className="p-0.5 rounded-2xl bg-gradient-to-br from-amber-400 to-amber-600 shadow-md">
+                  <img
+                    src="/assets/aistudio/______________50906eb8.jpeg"
+                    alt="شعار العاصمة - إنجاز"
+                    className="w-12 h-12 rounded-[14px] object-cover block"
+                  />
+                </div>
+              </div>
               <p className="text-[11px] tracking-widest text-amber-900 font-bold uppercase">
-                دولة الكويت · منظومة التميز المؤسسي
+                العاصمة
               </p>
-              <h2 className="text-2xl sm:text-3xl font-extrabold text-amber-950 font-serif pt-1">
+              <h2 className="text-2xl sm:text-3xl font-extrabold text-amber-950 font-serif pt-0.5">
                 شهادة شكر وتقدير
               </h2>
               <p className="text-[11px] text-amber-800 font-medium">
@@ -96,7 +106,7 @@ export const CertificateViewModal: React.FC<CertificateViewModalProps> = ({
               </div>
 
               <p className="text-xs text-slate-700 max-w-md mx-auto mt-3 leading-relaxed">
-                تقديراً لإخلاصه في أداء مهام العمل اليومية وتحقيقه إنجازات نوعية ساهمت في سرعة إنجاز المعاملات ورفع مؤشرات الأداء الوظيفي في دولة الكويت.
+                تقديراً لإخلاصه في أداء مهام العمل اليومية وتحقيقه إنجازات نوعية ساهمت في سرعة إنجاز المعاملات ورفع مؤشرات الأداء الوظيفي في العاصمة.
               </p>
             </div>
 

@@ -3,14 +3,12 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import React, { useState } from 'react';
+import React, { useState, useEffect } from 'react';
 import {
   X,
   Download,
   Smartphone,
-  Monitor,
   Share2,
-  PlusSquare,
   CheckCircle2,
   WifiOff,
   Sparkles,
@@ -18,8 +16,22 @@ import {
   Copy,
   Check,
   ShieldCheck,
+  RefreshCw,
 } from 'lucide-react';
 import { usePWAInstall } from '../hooks/usePWAInstall.ts';
+import { APP_RELEASE_TAG } from '../utils/appVersion.ts';
+import { useOfficialWebUrl } from '../utils/appLinks.ts';
+import { performFullAppUpdate } from '../utils/appUpdate.ts';
+import { isGoogleSessionActive, syncGoogleSessionWithDb } from '../lib/cloudSync.ts';
+import {
+  getAiChatSessions,
+  getPresenceLogs,
+  getSupportTickets,
+  getTasks,
+  getTeacherTasks,
+  getUsers,
+  hydrateFromCloudSnapshot,
+} from '../utils/storage.ts';
 
 interface PWAInstallModalProps {
   isOpen: boolean;
@@ -27,12 +39,27 @@ interface PWAInstallModalProps {
 }
 
 export const PWAInstallModal: React.FC<PWAInstallModalProps> = ({ isOpen, onClose }) => {
-  const { isInstallable, isInstalled, isIOS, isAndroid, isDesktop, install } = usePWAInstall();
-  const [activeTab, setActiveTab] = useState<'auto' | 'android' | 'ios' | 'desktop'>(
-    isIOS ? 'ios' : isAndroid ? 'android' : 'auto'
+  const officialWebUrl = useOfficialWebUrl();
+  const {
+    isInstallable,
+    isInstalled,
+    isIOS,
+    isAndroid,
+    install,
+  } = usePWAInstall();
+  const [activeTab, setActiveTab] = useState<'android' | 'ios'>(
+    isIOS ? 'ios' : 'android'
   );
   const [copied, setCopied] = useState(false);
   const [installStatus, setInstallStatus] = useState<string | null>(null);
+  const [isUpdating, setIsUpdating] = useState(false);
+  const [updateNote, setUpdateNote] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (!isOpen) return;
+    if (isIOS) setActiveTab('ios');
+    else setActiveTab('android');
+  }, [isOpen, isIOS, isAndroid]);
 
   if (!isOpen) return null;
 
@@ -40,25 +67,60 @@ export const PWAInstallModal: React.FC<PWAInstallModalProps> = ({ isOpen, onClos
     if (isInstallable) {
       const success = await install();
       if (success) {
-        setInstallStatus('تم تثبيت التطبيق بنجاح!');
+        setInstallStatus('تم تثبيت التطبيق بنجاح على جهازك!');
         setTimeout(() => {
           onClose();
         }, 1500);
       }
     } else {
-      // Guide user to appropriate tab
-      if (isIOS) setActiveTab('ios');
-      else if (isAndroid) setActiveTab('android');
-      else setActiveTab('desktop');
+      setActiveTab(isIOS ? 'ios' : 'android');
     }
   };
 
   const handleCopyLink = () => {
-    const url = window.location.origin;
-    navigator.clipboard.writeText(url).then(() => {
+    navigator.clipboard.writeText(officialWebUrl).then(() => {
       setCopied(true);
       setTimeout(() => setCopied(false), 2500);
     });
+  };
+
+  const handleFullUpdate = async () => {
+    if (isUpdating) return;
+    setIsUpdating(true);
+    setUpdateNote('جاري فحص الإصدار ومسح الكاش...');
+    try {
+      const result = await performFullAppUpdate({
+        onSyncCloud: async () => {
+          if (isGoogleSessionActive()) {
+            const res = await syncGoogleSessionWithDb({
+              localUsers: getUsers(),
+              localPresence: getPresenceLogs(),
+              localTasks: getTasks(),
+              localTeacherTasks: getTeacherTasks(),
+              localAiSessions: getAiChatSessions(),
+              localSupportTickets: getSupportTickets(),
+            });
+            if (res.snapshot) {
+              hydrateFromCloudSnapshot(res.snapshot);
+            }
+          }
+        },
+        forceReloadOnSuccess: true,
+      });
+      setUpdateNote(result.message);
+      if (result.shouldReload) {
+        setTimeout(() => {
+          window.location.reload();
+        }, 850);
+      } else {
+        setIsUpdating(false);
+      }
+    } catch {
+      setUpdateNote('تم تحديث الجلسة، جاري إعادة التحميل...');
+      setTimeout(() => {
+        window.location.reload();
+      }, 600);
+    }
   };
 
   return (
@@ -67,20 +129,15 @@ export const PWAInstallModal: React.FC<PWAInstallModalProps> = ({ isOpen, onClos
         {/* Header */}
         <div className="p-4 sm:p-5 border-b border-slate-100 dark:border-slate-800 bg-gradient-to-r from-emerald-600 via-teal-700 to-slate-900 text-white flex items-center justify-between">
           <div className="flex items-center gap-3">
-            <div className="w-12 h-12 rounded-2xl bg-white/10 backdrop-blur-md p-1 border border-white/20 flex items-center justify-center shrink-0 shadow-md">
-              <img src="/icon.svg" alt="إنجاز" className="w-10 h-10 object-contain drop-shadow" />
+            <div className="w-12 h-12 rounded-2xl bg-gradient-to-br from-amber-300 via-amber-400 to-amber-600 p-0.5 shrink-0 shadow-md">
+              <img src="/assets/aistudio/______________50906eb8.jpeg" alt="شعار العاصمة - إنجاز" className="w-11 h-11 rounded-[14px] object-cover" />
             </div>
             <div>
-              <div className="flex items-center gap-2">
-                <h3 className="text-base sm:text-lg font-bold text-white">
-                  تنزيل وتثبيت تطبيق إنجـــاز
-                </h3>
-                <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-emerald-400 text-slate-950">
-                  PWA رسمي
-                </span>
-              </div>
-              <p className="text-xs text-emerald-100 mt-0.5">
-                تثبيت المنظومة على الشاشة الرئيسية للعمل بدون إنترنت وبسرعة فائقة
+              <h3 className="text-base sm:text-lg font-bold text-white">
+                تثبيت تطبيق إنجـــاز على الهاتف
+              </h3>
+              <p className="text-xs text-emerald-100 mt-0.5 tabular-nums">
+                إضافة المنظومة إلى الشاشة الرئيسية للهاتف للوصول السريع
               </p>
             </div>
           </div>
@@ -121,35 +178,59 @@ export const PWAInstallModal: React.FC<PWAInstallModalProps> = ({ isOpen, onClos
             </div>
           )}
 
-          {/* Primary Quick Download / Install Button */}
+          {/* Primary Quick Install Button */}
           {!isInstalled && (
             <div className="p-4 rounded-2xl bg-gradient-to-br from-emerald-500/10 via-teal-500/10 to-transparent border-2 border-emerald-500/30 flex flex-col sm:flex-row items-center justify-between gap-3 text-right">
               <div className="space-y-1">
                 <div className="flex items-center gap-2">
-                  <Sparkles className="w-4 h-4 text-emerald-600 dark:text-emerald-400" />
+                  <Download className="w-4 h-4 text-emerald-600 dark:text-emerald-400 shrink-0" />
                   <span className="text-xs sm:text-sm font-bold text-slate-900 dark:text-white">
-                    تثبيت مباشر بنقرة واحدة
+                    إضافة سريعة إلى الشاشة الرئيسية
                   </span>
                 </div>
-                <p className="text-[11px] text-slate-600 dark:text-slate-300">
+                <p className="text-[11px] text-slate-600 dark:text-slate-300 leading-relaxed">
                   {isInstallable
-                    ? 'متصفحك يدعم التثبيت المباشر الفوري الآن على سطح المكتب أو شاشة الهاتف.'
-                    : 'يمكنك تثبيت المنظومة كأيقونة تطبيق رسمية على الهاتف أو الحاسوب باتباع الخطوات أدناه.'}
+                    ? 'متصفح هاتفك جاهز الآن لتثبيت المنظومة وإضافة أيقونتها إلى الشاشة الرئيسية.'
+                    : 'يمكنك تثبيت المنظومة كأيقونة تطبيق رسمية على شاشة هاتفك باتباع الخطوات أدناه.'}
                 </p>
               </div>
 
-              <button
-                type="button"
-                onClick={handleInstallClick}
-                className="w-full sm:w-auto px-5 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold flex items-center justify-center gap-2 shadow-lg shadow-emerald-950/20 active:scale-95 transition-all cursor-pointer shrink-0"
-              >
-                <Download className="w-4 h-4" />
-                <span>{isInstallable ? 'تثبيت التطبيق الآن' : 'عرض خطوات التثبيت'}</span>
-              </button>
+              <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2 w-full sm:w-auto shrink-0">
+                <button
+                  type="button"
+                  onClick={handleInstallClick}
+                  className="w-full sm:w-auto px-5 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold flex items-center justify-center gap-2 shadow-lg shadow-emerald-950/20 active:scale-95 transition-all cursor-pointer whitespace-nowrap shrink-0"
+                >
+                  <Download className="w-4 h-4" />
+                  <span>{isInstallable ? 'تثبيت التطبيق الآن' : 'عرض خطوات التثبيت'}</span>
+                </button>
+              </div>
             </div>
           )}
 
-          {/* Device Tabs Navigation */}
+          {/* Live App Icon Preview Card */}
+          <div className="p-3.5 rounded-2xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700 flex items-center gap-3.5 shadow-xs">
+            <div className="p-1 rounded-2xl bg-gradient-to-br from-amber-300 via-amber-400 to-amber-600 shadow-md shrink-0">
+              <img
+                src="/pwa-192x192.png"
+                alt="أيقونة تطبيق إنجاز الرسمية"
+                className="w-13 h-13 sm:w-14 sm:h-14 rounded-[14px] object-cover"
+              />
+            </div>
+            <div>
+              <p className="text-[11px] font-bold text-emerald-700 dark:text-emerald-400 tabular-nums">
+                أيقونة الشاشة الرئيسية · iOS و Android
+              </p>
+              <h5 className="text-xs font-black text-slate-900 dark:text-white mt-0.5">
+                شعار وأيقونة تطبيق العاصمة (إنجاز)
+              </h5>
+              <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5 leading-relaxed">
+                هذه الأيقونة المعتمدة ستظهر تلقائياً على شاشة هاتفك عند الإضافة.
+              </p>
+            </div>
+          </div>
+
+          {/* Device Tabs Navigation (Mobile only: Android & iOS) */}
           <div>
             <div className="flex items-center gap-1.5 p-1 rounded-2xl bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700">
               <button
@@ -176,19 +257,6 @@ export const PWAInstallModal: React.FC<PWAInstallModalProps> = ({ isOpen, onClos
               >
                 <Smartphone className="w-3.5 h-3.5" />
                 <span>آيفون وآيباد (iOS)</span>
-              </button>
-
-              <button
-                type="button"
-                onClick={() => setActiveTab('desktop')}
-                className={`flex-1 py-2 px-2.5 rounded-xl text-xs font-bold flex items-center justify-center gap-1.5 transition-all cursor-pointer ${
-                  activeTab === 'desktop'
-                    ? 'bg-white dark:bg-slate-900 text-emerald-600 dark:text-emerald-400 shadow-xs'
-                    : 'text-slate-600 dark:text-slate-400 hover:text-slate-900'
-                }`}
-              >
-                <Monitor className="w-3.5 h-3.5" />
-                <span>الكمبيوتر (PC / Mac)</span>
               </button>
             </div>
 
@@ -242,26 +310,38 @@ export const PWAInstallModal: React.FC<PWAInstallModalProps> = ({ isOpen, onClos
                 </ol>
               </div>
             )}
+          </div>
 
-            {/* Tab 3: Desktop Guide */}
-            {activeTab === 'desktop' && (
-              <div className="mt-3 p-4 rounded-2xl bg-slate-50 dark:bg-slate-800/50 border border-slate-200 dark:border-slate-700 space-y-3 animate-in fade-in">
-                <h4 className="text-xs font-bold text-slate-900 dark:text-white flex items-center gap-2">
-                  <Monitor className="w-4 h-4 text-emerald-600" />
-                  خطوات التثبيت على الكمبيوتر (Windows / Mac عبر Chrome أو Edge):
-                </h4>
-                <ol className="text-xs text-slate-700 dark:text-slate-300 space-y-2 list-decimal list-inside pr-1 leading-relaxed">
-                  <li>
-                    اضغط على <strong>أيقونة التثبيت (⤓)</strong> الظاهرة في أقصى يسار شريط العنوان (URL bar).
-                  </li>
-                  <li>
-                    أو اضغط على زر القائمة (⋮) ثم اختر <strong>«تثبيت إنجاز»</strong>.
-                  </li>
-                  <li>
-                    سيعمل البرنامج في نافذة مستقلة وسريعة كأي برنامج مثبت في قائمة ابدأ (Start) أو Dock.
-                  </li>
-                </ol>
+          {/* Direct App Update & Service Worker Sync Card */}
+          <div className="p-3.5 rounded-2xl bg-gradient-to-r from-emerald-50 via-teal-50 to-slate-50 dark:from-emerald-950/40 dark:via-teal-950/30 dark:to-slate-800 border border-emerald-200 dark:border-emerald-800 space-y-2 shadow-xs">
+            <div className="flex items-center justify-between gap-3">
+              <div className="flex items-center gap-2.5 min-w-0">
+                <div className="w-9 h-9 rounded-xl bg-emerald-600 text-white flex items-center justify-center shrink-0 shadow-xs">
+                  <RefreshCw className={`w-4 h-4 ${isUpdating ? 'animate-spin' : ''}`} />
+                </div>
+                <div className="min-w-0">
+                  <p className="text-xs font-bold text-slate-900 dark:text-white">
+                    تحديث التطبيق الفوري ومسح الكاش
+                  </p>
+                  <p className="text-[11px] text-slate-600 dark:text-slate-300 tabular-nums">
+                    الإصدار المعتمد: <span className="font-mono font-bold">{APP_RELEASE_TAG}</span> · العاصمة
+                  </p>
+                </div>
               </div>
+              <button
+                type="button"
+                disabled={isUpdating}
+                onClick={() => void handleFullUpdate()}
+                className="px-3.5 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white font-bold text-xs flex items-center gap-1.5 shadow-xs cursor-pointer active:scale-95 transition-all whitespace-nowrap shrink-0 disabled:opacity-65"
+              >
+                <RefreshCw className={`w-3.5 h-3.5 ${isUpdating ? 'animate-spin' : ''}`} />
+                <span>{isUpdating ? 'جاري التحديث...' : 'تحديث الآن'}</span>
+              </button>
+            </div>
+            {updateNote && (
+              <p className="text-[11px] font-semibold text-emerald-700 dark:text-emerald-300 pt-1 border-t border-emerald-200/70 dark:border-emerald-800/70">
+                {updateNote}
+              </p>
             )}
           </div>
 
@@ -287,27 +367,39 @@ export const PWAInstallModal: React.FC<PWAInstallModalProps> = ({ isOpen, onClos
               <ShieldCheck className="w-5 h-5 text-teal-600 dark:text-teal-400 mx-auto" />
               <h5 className="text-xs font-bold text-slate-900 dark:text-white">أمان وخصوصية تامة</h5>
               <p className="text-[10px] text-slate-500 dark:text-slate-400">
-                حساب مستقل ومحمي لكل موظف وفق معايير دولة الكويت.
+                حساب مستقل ومحمي لكل موظف وفق معايير العاصمة.
               </p>
             </div>
           </div>
 
-          {/* Share App Link Box */}
+          {/* Share App Link Box (Official Web URL) */}
           <div className="p-3 rounded-2xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700 flex items-center justify-between gap-2">
             <div className="flex items-center gap-2 min-w-0">
-              <Share2 className="w-4 h-4 text-slate-400 shrink-0" />
-              <span className="text-xs font-mono text-slate-600 dark:text-slate-300 truncate">
-                {window.location.origin}
+              <Share2 className="w-4 h-4 text-emerald-600 dark:text-emerald-400 shrink-0" />
+              <span className="text-xs font-mono tabular-nums text-slate-700 dark:text-slate-200 truncate dir-ltr text-left">
+                {officialWebUrl}
               </span>
             </div>
-            <button
-              type="button"
-              onClick={handleCopyLink}
-              className="px-3 py-1.5 rounded-xl border border-slate-200 dark:border-slate-700 hover:bg-white dark:hover:bg-slate-800 text-slate-700 dark:text-slate-200 text-xs font-bold flex items-center gap-1.5 transition-colors cursor-pointer shrink-0"
-            >
-              {copied ? <Check className="w-3.5 h-3.5 text-emerald-600" /> : <Copy className="w-3.5 h-3.5" />}
-              <span>{copied ? 'تم النسخ' : 'نسخ الرابط'}</span>
-            </button>
+            <div className="flex items-center gap-1.5 shrink-0">
+              <button
+                type="button"
+                onClick={handleCopyLink}
+                className="px-3 py-1.5 rounded-xl border border-slate-200 dark:border-slate-700 hover:bg-white dark:hover:bg-slate-800 text-slate-700 dark:text-slate-200 text-xs font-bold flex items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap"
+              >
+                {copied ? <Check className="w-3.5 h-3.5 text-emerald-600" /> : <Copy className="w-3.5 h-3.5" />}
+                <span>{copied ? 'تم النسخ' : 'نسخ رابط الويب'}</span>
+              </button>
+              <a
+                href={officialWebUrl}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="px-2.5 py-1.5 rounded-xl bg-slate-900 dark:bg-emerald-600 text-white text-xs font-bold flex items-center gap-1 transition-colors whitespace-nowrap"
+                title="فتح رابط الويب الرسمي في نافذة جديدة"
+              >
+                <ExternalLink className="w-3.5 h-3.5" />
+                <span>فتح كويب</span>
+              </a>
+            </div>
           </div>
         </div>
 
