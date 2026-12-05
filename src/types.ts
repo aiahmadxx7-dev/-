@@ -229,6 +229,7 @@ export interface UserPermissions {
   canManageUsers?: boolean; // إدارة المستخدمين وتعديل الصلاحيات
   canManageCirculars?: boolean; // إدارة ونشر القرارات والتعاميم الوزارية
   canManageSchools?: boolean; // إضافة وتعديل دليل مدارس الكويت
+  canAccessSchoolsDb?: boolean; // قاعدة المدارس — الاطلاع والبحث في أرقام القواعد المدرسية الرسمية (DB_No)
   canExportBackup?: boolean; // تصدير ونسخ واسترجاع قاعدة البيانات
   canApproveTasks?: boolean; // اعتماد وتوثيق المهام والإنجازات
 }
@@ -426,17 +427,20 @@ export interface SavedLoginCredential {
   firebaseUid?: string;
 }
 
-// Support & Issue Ticket with Automated AI Response
+// Support, Suggestions & Inquiries Ticket
 export type IssueCategory =
   | 'دوام وبصمة والدوام المرن'
+  | 'الأعمال الإضافية والإجازات'
   | 'مشاكل فنية وتقنية بالمنظومة'
   | 'استفسارات إدارية ولوائح الخدمة'
   | 'الميدان التربوي والمدارس والأنصبة'
+  | 'مقترح تطويري للمنظومة'
   | 'مقترحات وملاحظات عامة';
 
 export interface TicketFollowUp {
   id: string;
-  sender: 'user' | 'ai';
+  sender: 'user' | 'ai' | 'admin';
+  senderName?: string;
   text: string;
   timestamp: string;
 }
@@ -454,13 +458,40 @@ export interface SupportTicket {
   category: IssueCategory;
   priority: 'high' | 'medium' | 'low';
   description: string;
-  status: 'resolved_by_ai' | 'pending_review' | 'closed';
+  status: 'pending_review' | 'in_progress' | 'answered' | 'resolved_by_ai' | 'closed';
   aiResponse: string;
   aiDiagnostic?: string;
   aiLegalReference?: string;
   aiRespondedAt: string;
   createdAt: string;
   followUps?: TicketFollowUp[];
+  satisfactionRating?: number; // 1..5
+  satisfactionHelpful?: 'helpful' | 'needs_followup';
+  ratedAt?: string;
+}
+
+export type PersonalDocumentCategory =
+  | 'دورات تدريبية'
+  | 'قرارات وترقيات'
+  | 'تقارير الكفاءة'
+  | 'مرفقات الإجازات'
+  | 'كتب رسمية'
+  | 'مستندات أخرى';
+
+export interface PersonalDocument {
+  id: string;
+  userId: string;
+  title: string;
+  category: PersonalDocumentCategory;
+  year: number;
+  docDate: string;
+  issuer?: string;
+  notes?: string;
+  fileName: string;
+  mimeType: string;
+  fileSize: number;
+  fileDataUrl: string;
+  createdAt: string;
 }
 
 export type AiExecutedActionType =
@@ -500,6 +531,13 @@ export interface AiChatMessage {
   timestamp: string;
   suggestedPrompts?: string[];
   executedActions?: AiExecutedAction[];
+  attachmentMeta?: {
+    fileName: string;
+    mimeType: string;
+    sizeBytes?: number;
+  };
+  isError?: boolean;
+  retryPrompt?: string;
 }
 
 export interface AiChatSession {
@@ -532,7 +570,9 @@ export type AppActivityEventType =
   | 'login'
   | 'section_visit'
   | 'session_restore'
-  | 'register';
+  | 'register'
+  | 'viewer_visit'
+  | 'viewer_section';
 
 export interface AppSectionUsageStat {
   section: string;
@@ -551,6 +591,29 @@ export interface AppActivityEventEntry {
   deviceSummary?: string;
   details?: string;
   occurredAt: string;
+}
+
+export interface AppViewerEntry {
+  visitorId: string;
+  label: string;
+  viewerType: 'guest' | 'registered';
+  civilId?: string;
+  role?: 'admin' | 'employee';
+  firstSeenAt: string;
+  lastSeenAt: string;
+  totalViews: number;
+  lastSection?: string;
+  visitedSections: Array<{ section: string; count: number }>;
+  deviceSummary?: string;
+  isOnlineNow: boolean;
+}
+
+export interface AppViewerSummary {
+  onlineNowCount: number;
+  guestViewersCount: number;
+  guestViewsTodayCount: number;
+  registeredViewersTodayCount: number;
+  totalPageViews: number;
 }
 
 export interface AppUserStatsSummary {
@@ -602,6 +665,8 @@ export interface AppUserAdminAnalytics {
   stats: AppUserStatsSummary;
   recentUsers: AppUserRecentEntry[];
   recentActivities?: AppActivityEventEntry[];
+  viewerSummary?: AppViewerSummary;
+  viewers?: AppViewerEntry[];
 }
 
 export type ReducedHoursAmount = 0 | 60 | 120;

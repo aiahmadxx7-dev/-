@@ -10,16 +10,12 @@ import {
   School,
   Copy,
   Check,
-  FileDown,
   Building,
-  Filter,
-  CheckCircle2,
-  ExternalLink,
   BookOpen,
+  ShieldCheck,
 } from 'lucide-react';
 import {
   OFFICIAL_KUWAIT_SCHOOLS_DB,
-  OFFICIAL_SCHOOLS_DB_PDF_PATH,
   SchoolDbRecord,
   searchSchoolsDb,
 } from '../data/kuwaitSchoolsDbData.ts';
@@ -27,12 +23,14 @@ import { SchoolStageType } from '../types.ts';
 
 interface SchoolDatabaseNumbersModalProps {
   isOpen: boolean;
+  canAccess?: boolean;
   onClose: () => void;
   onSelectSchool?: (school: SchoolDbRecord) => void;
 }
 
 export const SchoolDatabaseNumbersModal: React.FC<SchoolDatabaseNumbersModalProps> = ({
   isOpen,
+  canAccess = false,
   onClose,
   onSelectSchool,
 }) => {
@@ -57,7 +55,7 @@ export const SchoolDatabaseNumbersModal: React.FC<SchoolDatabaseNumbersModalProp
     };
   }, []);
 
-  if (!isOpen) return null;
+  if (!isOpen || !canAccess) return null;
 
   const handleCopy = (dbNo: string, e?: React.MouseEvent) => {
     if (e) e.stopPropagation();
@@ -101,24 +99,17 @@ export const SchoolDatabaseNumbersModal: React.FC<SchoolDatabaseNumbersModalProp
                   {filteredSchools.length} مدرسة
                 </span>
               </div>
-              <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
-                دليل أرقام قواعد مدارس العاصمة مع بحث فوري واحترافي
+              <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5 flex items-center gap-1.5 flex-wrap">
+                <span>دليل أرقام قواعد مدارس العاصمة مع بحث فوري واحترافي</span>
+                <span className="inline-flex items-center gap-1 text-[10px] font-bold text-amber-700 dark:text-amber-300">
+                  <ShieldCheck className="w-3 h-3 shrink-0" />
+                  <span>للمدير والمفوضين فقط</span>
+                </span>
               </p>
             </div>
           </div>
 
           <div className="flex items-center gap-2">
-            <a
-              href={OFFICIAL_SCHOOLS_DB_PDF_PATH}
-              target="_blank"
-              rel="noopener noreferrer"
-              download="أرقام_القواعد_المدرسية_الكويت.pdf"
-              className="px-3 py-1.5 rounded-xl bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 text-xs font-medium flex items-center gap-1.5 transition-colors cursor-pointer"
-              title="تحميل الملف الأصلي PDF"
-            >
-              <FileDown className="w-3.5 h-3.5 text-emerald-600" />
-              <span className="hidden sm:inline">تحميل الملف (PDF)</span>
-            </a>
             <button
               onClick={onClose}
               className="p-2 rounded-xl text-slate-400 hover:text-slate-600 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors cursor-pointer"
@@ -320,7 +311,7 @@ export const SchoolDatabaseNumbersModal: React.FC<SchoolDatabaseNumbersModalProp
           <div className="flex items-center gap-2">
             <BookOpen className="w-4 h-4 text-emerald-600" />
             <span>
-              ملف أرقام القواعد الرسمي المعتمد · العاصمة
+              دليل أرقام القواعد الرسمي المعتمد · العاصمة
             </span>
           </div>
           <span className="font-mono text-[11px] font-bold text-emerald-700 dark:text-emerald-400">

@@ -11,6 +11,16 @@ export function getSectionArabicLabel(section?: string | null): string {
   switch (section) {
     case 'home':
       return 'الرئيسية';
+    case 'attendance':
+      return 'البصمة والدوام';
+    case 'teacherAttendance':
+      return 'بصمة المعلمين';
+    case 'overtime':
+      return 'الأعمال الإضافية';
+    case 'leaves':
+      return 'دليل الإجازات';
+    case 'calendar':
+      return 'الرزنامة والتقويم الدراسي';
     case 'tasks':
       return 'المهام الإدارية';
     case 'teacherTasks':
@@ -25,6 +35,8 @@ export function getSectionArabicLabel(section?: string | null): string {
       return 'دليل الموظفين';
     case 'circulars':
       return 'التعاميم والنشرات';
+    case 'login':
+      return 'شاشة تسجيل الدخول';
     default:
       return section || 'غير محدد';
   }
@@ -48,6 +60,8 @@ export function getLoginMethodArabicLabel(method?: string | null): string {
       return 'تسجيل حساب جديد';
     case 'face_id':
       return 'بصمة الوجه (Face ID)';
+    case 'public_viewer':
+      return 'مشاهدة عامة (زائر)';
     default:
       return method || 'غير مسجل';
   }
@@ -63,6 +77,10 @@ export function getActivityEventArabicLabel(eventType?: string | null): string {
       return 'فتح التطبيق';
     case 'register':
       return 'تسجيل جديد';
+    case 'viewer_visit':
+      return 'مشاهدة التطبيق (زائر)';
+    case 'viewer_section':
+      return 'تصفح قسم (زائر)';
     default:
       return 'نشاط';
   }

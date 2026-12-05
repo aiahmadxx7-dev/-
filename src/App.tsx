@@ -3,49 +3,278 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import React, { useState, useEffect, useCallback, useRef } from 'react';
+import React, { useState, useEffect, useCallback, useRef, Suspense } from 'react';
 import { Header } from './components/Header.tsx';
 import { Navigation, TabType } from './components/Navigation.tsx';
 import { HomeView } from './components/HomeView.tsx';
-import { AttendanceSystemView } from './components/AttendanceSystemView.tsx';
-import { TeacherAttendanceSystemView } from './components/TeacherAttendanceSystemView.tsx';
-import { OvertimeActualDaysView } from './components/OvertimeActualDaysView.tsx';
-import { LeaveTypesGuideView } from './components/LeaveTypesGuideView.tsx';
-import { TasksView } from './components/TasksView.tsx';
-import { TeacherExcellentWorkDaysSection } from './components/TeacherExcellentWorkDaysSection.tsx';
-import { AchievementsView } from './components/AchievementsView.tsx';
-import { CircularsView } from './components/CircularsView.tsx';
-import { ServicesView } from './components/ServicesView.tsx';
-
-import { LoginView } from './components/LoginView.tsx';
-import { UserSwitcherModal } from './components/UserSwitcherModal.tsx';
-import { LogoutConfirmationModal } from './components/LogoutConfirmationModal.tsx';
-import { TaskModal } from './components/TaskModal.tsx';
-import { AchievementModal } from './components/AchievementModal.tsx';
-import { CircularModal } from './components/CircularModal.tsx';
-import { CircularPdfModal } from './components/CircularPdfModal.tsx';
-import { CertificateViewModal } from './components/CertificateViewModal.tsx';
-import { BackupModal } from './components/BackupModal.tsx';
-import { SchoolsDirectoryModal } from './components/SchoolsDirectoryModal.tsx';
-import { SchoolDatabaseNumbersModal } from './components/SchoolDatabaseNumbersModal.tsx';
-
-import { EditProfileModal } from './components/EditProfileModal.tsx';
-import { ThemeCustomizerModal } from './components/ThemeCustomizerModal.tsx';
-import { PWAInstallModal } from './components/PWAInstallModal.tsx';
-import { ShareWebLinkModal } from './components/ShareWebLinkModal.tsx';
-import { AppIconModal } from './components/AppIconModal.tsx';
-import { NotificationsModal } from './components/NotificationsModal.tsx';
-import { PresenceBiometricModal } from './components/PresenceBiometricModal.tsx';
-import { GlobalPresenceSirenMonitor } from './components/GlobalPresenceSirenMonitor.tsx';
-import { CopyrightModal } from './components/CopyrightModal.tsx';
-import { PrivacyPolicyModal } from './components/PrivacyPolicyModal.tsx';
+import { TabErrorBoundary } from './components/ChunkErrorBoundary.tsx';
+import { GlobalSmartwatchAlertMonitor } from './components/GlobalSmartwatchAlertMonitor.tsx';
 import { OfflineIndicator } from './components/OfflineIndicator.tsx';
-import { AiAssistantView } from './components/AiAssistantView.tsx';
 import { AppFooter } from './components/AppFooter.tsx';
+import { useLanguage } from './i18n/LanguageContext.tsx';
+import {
+  lazyWithRetry,
+  createPreloadableView,
+  PreloadableViewHandle,
+} from './utils/lazyWithRetry.ts';
+
+const TeacherExcellentWorkDaysSection = lazyWithRetry(() =>
+  import('./components/TeacherExcellentWorkDaysSection.tsx').then((m) => ({
+    default: m.TeacherExcellentWorkDaysSection,
+  }))
+);
+const LoginView = lazyWithRetry(() =>
+  import('./components/LoginView.tsx').then((m) => ({ default: m.LoginView }))
+);
+const UserSwitcherModal = lazyWithRetry(() =>
+  import('./components/UserSwitcherModal.tsx').then((m) => ({
+    default: m.UserSwitcherModal,
+  }))
+);
+const LogoutConfirmationModal = lazyWithRetry(() =>
+  import('./components/LogoutConfirmationModal.tsx').then((m) => ({
+    default: m.LogoutConfirmationModal,
+  }))
+);
+const TaskModal = lazyWithRetry(() =>
+  import('./components/TaskModal.tsx').then((m) => ({ default: m.TaskModal }))
+);
+const AchievementModal = lazyWithRetry(() =>
+  import('./components/AchievementModal.tsx').then((m) => ({
+    default: m.AchievementModal,
+  }))
+);
+const CircularModal = lazyWithRetry(() =>
+  import('./components/CircularModal.tsx').then((m) => ({
+    default: m.CircularModal,
+  }))
+);
+const CircularPdfModal = lazyWithRetry(() =>
+  import('./components/CircularPdfModal.tsx').then((m) => ({
+    default: m.CircularPdfModal,
+  }))
+);
+const CertificateViewModal = lazyWithRetry(() =>
+  import('./components/CertificateViewModal.tsx').then((m) => ({
+    default: m.CertificateViewModal,
+  }))
+);
+const BackupModal = lazyWithRetry(() =>
+  import('./components/BackupModal.tsx').then((m) => ({
+    default: m.BackupModal,
+  }))
+);
+const SchoolsDirectoryModal = lazyWithRetry(() =>
+  import('./components/SchoolsDirectoryModal.tsx').then((m) => ({
+    default: m.SchoolsDirectoryModal,
+  }))
+);
+const SchoolDatabaseNumbersModal = lazyWithRetry(() =>
+  import('./components/SchoolDatabaseNumbersModal.tsx').then((m) => ({
+    default: m.SchoolDatabaseNumbersModal,
+  }))
+);
+const EditProfileModal = lazyWithRetry(() =>
+  import('./components/EditProfileModal.tsx').then((m) => ({
+    default: m.EditProfileModal,
+  }))
+);
+const ThemeCustomizerModal = lazyWithRetry(() =>
+  import('./components/ThemeCustomizerModal.tsx').then((m) => ({
+    default: m.ThemeCustomizerModal,
+  }))
+);
+const PWAInstallModal = lazyWithRetry(() =>
+  import('./components/PWAInstallModal.tsx').then((m) => ({
+    default: m.PWAInstallModal,
+  }))
+);
+const ShareWebLinkModal = lazyWithRetry(() =>
+  import('./components/ShareWebLinkModal.tsx').then((m) => ({
+    default: m.ShareWebLinkModal,
+  }))
+);
+const AppIconModal = lazyWithRetry(() =>
+  import('./components/AppIconModal.tsx').then((m) => ({
+    default: m.AppIconModal,
+  }))
+);
+const NotificationsModal = lazyWithRetry(() =>
+  import('./components/NotificationsModal.tsx').then((m) => ({
+    default: m.NotificationsModal,
+  }))
+);
+const UsersAnalyticsModal = lazyWithRetry(() =>
+  import('./components/UsersAnalyticsModal.tsx').then((m) => ({
+    default: m.UsersAnalyticsModal,
+  }))
+);
+const PresenceBiometricModal = lazyWithRetry(() =>
+  import('./components/PresenceBiometricModal.tsx').then((m) => ({
+    default: m.PresenceBiometricModal,
+  }))
+);
+const CopyrightModal = lazyWithRetry(() =>
+  import('./components/CopyrightModal.tsx').then((m) => ({
+    default: m.CopyrightModal,
+  }))
+);
+const PrivacyPolicyModal = lazyWithRetry(() =>
+  import('./components/PrivacyPolicyModal.tsx').then((m) => ({
+    default: m.PrivacyPolicyModal,
+  }))
+);
+
+const AttendanceSystemViewHandle = createPreloadableView(() =>
+  import('./components/AttendanceSystemView.tsx').then((m) => ({
+    default: m.AttendanceSystemView,
+  }))
+);
+const TeacherAttendanceSystemViewHandle = createPreloadableView(() =>
+  import('./components/TeacherAttendanceSystemView.tsx').then((m) => ({
+    default: m.TeacherAttendanceSystemView,
+  }))
+);
+const TeacherLessonPrepViewHandle = createPreloadableView(() =>
+  import('./components/TeacherLessonPrepView.tsx').then((m) => ({
+    default: m.TeacherLessonPrepView,
+  }))
+);
+const OvertimeActualDaysViewHandle = createPreloadableView(() =>
+  import('./components/OvertimeActualDaysView.tsx').then((m) => ({
+    default: m.OvertimeActualDaysView,
+  }))
+);
+const LeaveTypesGuideViewHandle = createPreloadableView(() =>
+  import('./components/LeaveTypesGuideView.tsx').then((m) => ({
+    default: m.LeaveTypesGuideView,
+  }))
+);
+const OfficialCalendarViewHandle = createPreloadableView(() =>
+  import('./components/OfficialCalendarView.tsx').then((m) => ({
+    default: m.OfficialCalendarView,
+  }))
+);
+const TasksViewHandle = createPreloadableView(() =>
+  import('./components/TasksView.tsx').then((m) => ({ default: m.TasksView }))
+);
+const AchievementsViewHandle = createPreloadableView(() =>
+  import('./components/AchievementsView.tsx').then((m) => ({
+    default: m.AchievementsView,
+  }))
+);
+const CircularsViewHandle = createPreloadableView(() =>
+  import('./components/CircularsView.tsx').then((m) => ({
+    default: m.CircularsView,
+  }))
+);
+const AiAssistantViewHandle = createPreloadableView(() =>
+  import('./components/AiAssistantView.tsx').then((m) => ({
+    default: m.AiAssistantView,
+  }))
+);
+const SuggestionsInquiriesViewHandle = createPreloadableView(() =>
+  import('./components/SuggestionsInquiriesView.tsx').then((m) => ({
+    default: m.SuggestionsInquiriesView,
+  }))
+);
+const PersonalArchiveViewHandle = createPreloadableView(() =>
+  import('./components/PersonalArchiveView.tsx').then((m) => ({
+    default: m.PersonalArchiveView,
+  }))
+);
+const ServicesViewHandle = createPreloadableView(() =>
+  import('./components/ServicesView.tsx').then((m) => ({
+    default: m.ServicesView,
+  }))
+);
+
+const AttendanceSystemView = AttendanceSystemViewHandle.Component;
+const TeacherAttendanceSystemView = TeacherAttendanceSystemViewHandle.Component;
+const TeacherLessonPrepView = TeacherLessonPrepViewHandle.Component;
+const OvertimeActualDaysView = OvertimeActualDaysViewHandle.Component;
+const LeaveTypesGuideView = LeaveTypesGuideViewHandle.Component;
+const OfficialCalendarView = OfficialCalendarViewHandle.Component;
+const TasksView = TasksViewHandle.Component;
+const AchievementsView = AchievementsViewHandle.Component;
+const CircularsView = CircularsViewHandle.Component;
+const AiAssistantView = AiAssistantViewHandle.Component;
+const SuggestionsInquiriesView = SuggestionsInquiriesViewHandle.Component;
+const PersonalArchiveView = PersonalArchiveViewHandle.Component;
+const ServicesView = ServicesViewHandle.Component;
+
+const TAB_VIEW_HANDLES: Partial<Record<TabType, PreloadableViewHandle<any>>> = {
+  attendance: AttendanceSystemViewHandle,
+  teacherAttendance: TeacherAttendanceSystemViewHandle,
+  lessonPrep: TeacherLessonPrepViewHandle,
+  overtime: OvertimeActualDaysViewHandle,
+  leaves: LeaveTypesGuideViewHandle,
+  calendar: OfficialCalendarViewHandle,
+  tasks: TasksViewHandle,
+  achievements: AchievementsViewHandle,
+  circulars: CircularsViewHandle,
+  aiAssistant: AiAssistantViewHandle,
+  suggestions: SuggestionsInquiriesViewHandle,
+  archive: PersonalArchiveViewHandle,
+  services: ServicesViewHandle,
+};
+
+const DESKTOP_IDLE_PRELOAD_TABS: TabType[] = ['attendance', 'teacherAttendance'];
+
+function preloadTabChunk(tab: TabType): void {
+  const handle = TAB_VIEW_HANDLES[tab];
+  if (!handle || handle.isLoaded()) return;
+  void handle.preload();
+}
+
+/**
+ * Keep-alive wrapper that freezes hidden tabs so switching between pages
+ * NEVER re-renders inactive sibling views on the main thread.
+ */
+const KeepAliveTabPane = React.memo<{
+  isActive: boolean;
+  children: React.ReactNode;
+}>(
+  ({ isActive, children }) => (
+    <div
+      className={isActive ? 'block' : 'hidden'}
+      aria-hidden={!isActive}
+    >
+      {children}
+    </div>
+  ),
+  (prev, next) => {
+    if (!prev.isActive && !next.isActive) return true;
+    return false;
+  }
+);
+KeepAliveTabPane.displayName = 'KeepAliveTabPane';
+const GlobalSearchModal = lazyWithRetry(() =>
+  import('./components/GlobalSearchModal.tsx').then((m) => ({
+    default: m.GlobalSearchModal,
+  }))
+);
+const UnifiedMonthlyReportModal = lazyWithRetry(() =>
+  import('./components/UnifiedMonthlyReportModal.tsx').then((m) => ({
+    default: m.UnifiedMonthlyReportModal,
+  }))
+);
+const OnboardingWizardModal = lazyWithRetry(() =>
+  import('./components/OnboardingWizardModal.tsx').then((m) => ({
+    default: m.OnboardingWizardModal,
+  }))
+);
+import { getWorkspacePreferences } from './utils/workspacePreferences.ts';
 import {
   ThemeId,
+  ColorSchemeMode,
   LayoutMode,
   CardStyle,
+  THEME_CONFIGS,
+  getSavedColorScheme,
+  saveColorScheme,
+  getSystemPrefersDark,
+  resolveIsDark,
   getSavedTheme,
   saveTheme,
   getSavedLayoutMode,
@@ -67,11 +296,15 @@ import {
   PresenceAttendanceRecord,
   WorkPunchType,
   AppLoginMethod,
+  AppUserAdminAnalytics,
 } from './types.ts';
 import {
   getUsers,
   getActiveUser,
   setActiveUserId,
+  PUBLIC_GUEST_PROFILE,
+  ensureOpenPublicVisitorSession,
+  isPublicGuestUser,
   addUserProfile,
   updateUserProfile,
   getIsLoggedIn,
@@ -105,6 +338,9 @@ import {
   addPresenceRecord,
   saveLoginCredentials,
   hydrateFromCloudSnapshot,
+  hydrateCloudCircularsList,
+  hydrateCloudSchoolsList,
+  hydrateCloudNotificationsList,
   getPresenceLogs,
   getAiChatSessions,
   getSupportTickets,
@@ -117,29 +353,44 @@ import {
   subscribeToGoogleAuth,
   syncGoogleSessionWithDb,
   fetchCloudBootstrap,
+  fetchCloudCirculars,
+  fetchCloudSchools,
+  fetchCloudNotifications,
   setActiveCloudSessionCredentials,
   signOutGoogleAccount,
   trackUserActivity,
+  trackPublicViewerActivity,
+  fetchAdminUsersAnalytics,
+  computeLocalUserAnalytics,
   isGoogleSessionActive,
 } from './lib/cloudSync.ts';
 import {
   AppDeepLinkTarget,
   ParsedAppDeepLink,
   parseAppDeepLinkFromUrl,
+  stripExternalTrackingParamsFromCurrentUrl,
 } from './utils/appLinks.ts';
-import { fetchServerAppVersion, performFullAppUpdate } from './utils/appUpdate.ts';
+import {
+  AutoUpdateNoticeState,
+  performFullAppUpdate,
+  reloadAppBypassingCache,
+  startAutomaticAppUpdateMonitor,
+} from './utils/appUpdate.ts';
+import {
+  APP_COPYRIGHT_ID,
+  DomainIntegrityResult,
+  installClientProjectProtection,
+  verifyRuntimeDomainIntegrity,
+} from './utils/appProtection.ts';
 import { runSmartAutoBackupCycle } from './utils/backupMemory.ts';
-import { Wifi, Battery, X } from 'lucide-react';
+import { RefreshCw, ShieldAlert, X } from 'lucide-react';
 
 export default function App() {
-  // Theme state
-  const [isDark, setIsDark] = useState<boolean>(() => {
-    return (
-      localStorage.getItem('masari_theme') === 'dark' ||
-      (!localStorage.getItem('masari_theme') &&
-        window.matchMedia('(prefers-color-scheme: dark)').matches)
-    );
-  });
+  const { dir, t } = useLanguage();
+  // Automatic OS-aware Color Scheme State ('system' | 'light' | 'dark')
+  const [colorScheme, setColorScheme] = useState<ColorSchemeMode>(() => getSavedColorScheme());
+  const [systemPrefersDark, setSystemPrefersDark] = useState<boolean>(() => getSystemPrefersDark());
+  const isDark = resolveIsDark(colorScheme, systemPrefersDark);
 
   // Professional Theme & Style States (أكثر من شكل احترافي)
   const [themeId, setThemeId] = useState<ThemeId>(() => getSavedTheme());
@@ -150,16 +401,22 @@ export default function App() {
   // Active Tab & Calculator Modal Deep Links (parsed once from URL query params if present)
   const [initialDeepLink] = useState<ParsedAppDeepLink>(() => parseAppDeepLinkFromUrl());
   const [activeTab, setActiveTab] = useState<TabType>(initialDeepLink.tab);
+  const [visitedTabs, setVisitedTabs] = useState<Set<TabType>>(
+    () => new Set<TabType>([initialDeepLink.tab])
+  );
   const [isExcellentWorkDaysModalOpen, setIsExcellentWorkDaysModalOpen] = useState<boolean>(() =>
     Boolean(initialDeepLink.hasDeepLink && initialDeepLink.teacherSection === 'excellentDays')
   );
   const [shareLinkInitialTarget, setShareLinkInitialTarget] = useState<AppDeepLinkTarget>('home');
   const [shareLinkInitialMode, setShareLinkInitialMode] = useState<'quick' | 'custom'>('quick');
 
-  // User, Session & Data State
-  const [isLoggedIn, setIsLoggedInState] = useState<boolean>(() => getIsLoggedIn());
+  // User, Session & Data State — Open public access by default (no mandatory login wall)
+  const [isLoggedIn, setIsLoggedInState] = useState<boolean>(true);
+  const [showLoginScreen, setShowLoginScreen] = useState<boolean>(false);
   const [users, setUsers] = useState<UserProfile[]>(() => getUsers());
-  const [activeUser, setActiveUser] = useState<UserProfile>(() => getActiveUser());
+  const [activeUser, setActiveUser] = useState<UserProfile>(() =>
+    ensureOpenPublicVisitorSession()
+  );
   const [tasks, setTasks] = useState<Task[]>([]);
   const [teacherTasks, setTeacherTasks] = useState<TeacherTask[]>([]);
   const [achievements, setAchievements] = useState<Achievement[]>([]);
@@ -184,11 +441,20 @@ export default function App() {
   const [isShareLinkOpen, setIsShareLinkOpen] = useState(false);
   const [isAppIconModalOpen, setIsAppIconModalOpen] = useState(false);
   const [isNotificationsOpen, setIsNotificationsOpen] = useState(false);
+  const [isGlobalSearchOpen, setIsGlobalSearchOpen] = useState(false);
+  const [isMonthlyReportOpen, setIsMonthlyReportOpen] = useState(false);
+  const [isOnboardingOpen, setIsOnboardingOpen] = useState(false);
   const [isCopyrightModalOpen, setIsCopyrightModalOpen] = useState(false);
   const [isPrivacyModalOpen, setIsPrivacyModalOpen] = useState(false);
+  const [isAdminAnalyticsModalOpen, setIsAdminAnalyticsModalOpen] = useState(false);
+  const [globalAdminAnalytics, setGlobalAdminAnalytics] = useState<AppUserAdminAnalytics | null>(null);
+  const [isLoadingGlobalAnalytics, setIsLoadingGlobalAnalytics] = useState(false);
   const [notifications, setNotifications] = useState<AppNotification[]>(() => getNotifications());
   const [updateToastMsg, setUpdateToastMsg] = useState<string | null>(null);
   const [isUpdatingApp, setIsUpdatingApp] = useState<boolean>(false);
+  const [autoUpdateNotice, setAutoUpdateNotice] = useState<AutoUpdateNoticeState | null>(null);
+  const [unauthorizedCloneBlock, setUnauthorizedCloneBlock] =
+    useState<DomainIntegrityResult | null>(null);
 
   // Official Workday Presence & Biometric Punches (تسجيل الدخول · تسجيل الخروج)
   const [isPresenceModalOpen, setIsPresenceModalOpen] = useState(false);
@@ -207,6 +473,91 @@ export default function App() {
   const [shiftGender, setShiftGender] = useState<'female' | 'male'>('female');
   const [previewArrivalTime, setPreviewArrivalTime] = useState<string>('07:15');
   const lastShiftUserIdRef = useRef<string | null>(null);
+
+  const handleNavigateTab = useCallback((rawTab: TabType | string) => {
+    const resolvedTab: TabType =
+      rawTab === 'teacherTasks' || rawTab === 'secretary' ? 'home' : (rawTab as TabType);
+    preloadTabChunk(resolvedTab);
+    setActiveTab(resolvedTab);
+    setVisitedTabs((prev) => {
+      if (prev.has(resolvedTab)) return prev;
+      const next = new Set(prev);
+      next.add(resolvedTab);
+      return next;
+    });
+    try {
+      if (typeof window !== 'undefined' && window.scrollY > 0) {
+        window.scrollTo(0, 0);
+      }
+    } catch {
+      // Ignore scroll errors in restricted WebViews
+    }
+  }, []);
+
+  // Reset keep-alive tab cache cleanly whenever the active user switches accounts
+  const prevVisitedUserIdRef = useRef<string | null>(activeUser?.id || null);
+  useEffect(() => {
+    const uid = activeUser?.id || null;
+    if (uid !== prevVisitedUserIdRef.current) {
+      prevVisitedUserIdRef.current = uid;
+      setVisitedTabs(new Set<TabType>([activeTab]));
+    }
+  }, [activeUser?.id, activeTab]);
+
+  // Mobile-friendly chunk prefetching: never flood mobile/cellular connections with 14 chunks on boot.
+  // Tabs already preload on touch/hover intent; on fast desktop only, gently warm the top 2 attendance tabs when idle.
+  useEffect(() => {
+    if (showLoginScreen || typeof window === 'undefined') return;
+    const navConn = (navigator as Navigator & {
+      connection?: { saveData?: boolean; effectiveType?: string };
+    }).connection;
+    const isConstrainedNetwork =
+      Boolean(navConn?.saveData) ||
+      navConn?.effectiveType === 'slow-2g' ||
+      navConn?.effectiveType === '2g' ||
+      navConn?.effectiveType === '3g';
+    const isMobileViewport =
+      window.matchMedia?.('(max-width: 1024px)').matches ||
+      window.matchMedia?.('(pointer: coarse)').matches;
+    if (isConstrainedNetwork || isMobileViewport) return;
+
+    let idleId: number | null = null;
+    const timer = window.setTimeout(() => {
+      const runPrefetch = () => {
+        DESKTOP_IDLE_PRELOAD_TABS.forEach((tab) => preloadTabChunk(tab));
+      };
+      if (typeof (window as Window & { requestIdleCallback?: (cb: () => void, opts?: { timeout: number }) => number }).requestIdleCallback === 'function') {
+        idleId = (window as Window & { requestIdleCallback: (cb: () => void, opts?: { timeout: number }) => number }).requestIdleCallback(runPrefetch, { timeout: 4000 });
+      } else {
+        runPrefetch();
+      }
+    }, 2200);
+
+    return () => {
+      window.clearTimeout(timer);
+      if (
+        idleId !== null &&
+        typeof (window as Window & { cancelIdleCallback?: (id: number) => void }).cancelIdleCallback === 'function'
+      ) {
+        (window as Window & { cancelIdleCallback: (id: number) => void }).cancelIdleCallback(idleId);
+      }
+    };
+  }, [showLoginScreen]);
+
+  // Offer the 3-step Quick Workspace Setup once per user on first visit (never blocks login screen)
+  const onboardingCheckedUserRef = useRef<string | null>(null);
+  useEffect(() => {
+    if (showLoginScreen || !activeUser?.id) return;
+    if (onboardingCheckedUserRef.current === activeUser.id) return;
+    onboardingCheckedUserRef.current = activeUser.id;
+    const prefs = getWorkspacePreferences(activeUser.id, activeUser.jobTitle);
+    if (!prefs.onboardingCompleted) {
+      const timer = window.setTimeout(() => {
+        setIsOnboardingOpen(true);
+      }, 1200);
+      return () => window.clearTimeout(timer);
+    }
+  }, [showLoginScreen, activeUser?.id, activeUser?.jobTitle]);
 
   useEffect(() => {
     const uid = activeUser?.id || null;
@@ -234,16 +585,69 @@ export default function App() {
     setIsPresenceModalOpen(true);
   };
 
-  // Synchronize Dark Mode on HTML tag
+  // Clean stray external redirect/tracking params (e.g. ?sa=...&usg=...) from browser address bar on startup
   useEffect(() => {
-    if (isDark) {
-      document.documentElement.classList.add('dark');
-      localStorage.setItem('masari_theme', 'dark');
-    } else {
-      document.documentElement.classList.remove('dark');
-      localStorage.setItem('masari_theme', 'light');
+    stripExternalTrackingParamsFromCurrentUrl();
+  }, []);
+
+  // Subscribe live to Operating System Dark Mode preference changes
+  useEffect(() => {
+    if (typeof window === 'undefined' || !window.matchMedia) return;
+    const mediaQuery = window.matchMedia('(prefers-color-scheme: dark)');
+    const handleOsThemeChange = (e: MediaQueryListEvent) => {
+      setSystemPrefersDark(e.matches);
+    };
+    setSystemPrefersDark(mediaQuery.matches);
+    if (typeof mediaQuery.addEventListener === 'function') {
+      mediaQuery.addEventListener('change', handleOsThemeChange);
+      return () => mediaQuery.removeEventListener('change', handleOsThemeChange);
     }
-  }, [isDark]);
+    mediaQuery.addListener(handleOsThemeChange);
+    return () => mediaQuery.removeListener(handleOsThemeChange);
+  }, []);
+
+  // Synchronize Dark Mode, color-scheme, and PWA theme-color on HTML tag
+  useEffect(() => {
+    const root = document.documentElement;
+    if (isDark) {
+      root.classList.add('dark');
+      root.style.colorScheme = 'dark';
+    } else {
+      root.classList.remove('dark');
+      root.style.colorScheme = 'light';
+    }
+    root.setAttribute('data-color-scheme', colorScheme);
+
+    const activePrimary =
+      (THEME_CONFIGS[themeId] || THEME_CONFIGS['kuwait-emerald']).cssVars['--theme-primary'];
+    const targetThemeColor = isDark ? '#0f172a' : activePrimary;
+    const metaTags = document.querySelectorAll('meta[name="theme-color"]');
+    metaTags.forEach((meta) => {
+      if (!meta.getAttribute('media')) {
+        meta.setAttribute('content', targetThemeColor);
+      }
+    });
+  }, [isDark, colorScheme, themeId]);
+
+  const handleSelectColorScheme = useCallback((mode: ColorSchemeMode) => {
+    setColorScheme(mode);
+    saveColorScheme(mode);
+  }, []);
+
+  const handleToggleTheme = useCallback(() => {
+    setColorScheme((prev) => {
+      const next: ColorSchemeMode =
+        prev === 'system'
+          ? systemPrefersDark
+            ? 'light'
+            : 'dark'
+          : prev === 'light'
+          ? 'dark'
+          : 'system';
+      saveColorScheme(next);
+      return next;
+    });
+  }, [systemPrefersDark]);
 
   // Synchronize Professional Theme, Layout & Card Style attributes
   useEffect(() => {
@@ -267,9 +671,18 @@ export default function App() {
     saveCardStyle(newStyle);
   };
 
-  const isDeviceFrame = layoutMode === 'mobile-frame';
+  const handleApplyFullDesign = (newTheme: ThemeId, includeColorScheme = true) => {
+    const conf = THEME_CONFIGS[newTheme] || THEME_CONFIGS['kuwait-emerald'];
+    handleSelectTheme(newTheme);
+    handleSelectCardStyle(conf.recommendedCardStyle);
+    if (includeColorScheme) {
+      handleSelectColorScheme(conf.recommendedColorScheme);
+    }
+  };
+
+  const isDeviceFrame = layoutMode !== 'desktop-pro';
   const handleToggleDeviceFrame = () => {
-    const nextMode = layoutMode === 'mobile-frame' ? 'desktop-pro' : 'mobile-frame';
+    const nextMode: LayoutMode = layoutMode === 'desktop-pro' ? 'mobile-frame' : 'desktop-pro';
     handleSelectLayoutMode(nextMode);
   };
 
@@ -298,8 +711,139 @@ export default function App() {
 
   useEffect(() => {
     refreshData();
-    void fetchServerAppVersion();
+
+    // Defer non-blocking startup cloud hydration slightly so initial paint completes immediately
+    let cancelled = false;
+    const timer = window.setTimeout(() => {
+      if (cancelled) return;
+      void Promise.all([fetchCloudCirculars(), fetchCloudSchools()]).then(
+        ([cloudCirculars, cloudSchools]) => {
+          if (cancelled) return;
+          let mutated = false;
+          if (cloudCirculars && cloudCirculars.length > 0) {
+            hydrateCloudCircularsList(cloudCirculars);
+            mutated = true;
+          }
+          if (cloudSchools && cloudSchools.length > 0) {
+            hydrateCloudSchoolsList(cloudSchools);
+            mutated = true;
+          }
+          if (mutated) {
+            setCirculars(getCirculars());
+            setSchools(getSchools());
+          }
+        }
+      );
+    }, 900);
+
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timer);
+    };
   }, [refreshData]);
+
+  // Continuous automatic app update monitor for all users (deferred slightly after boot so mobile first paint stays fast)
+  useEffect(() => {
+    let stopMonitor: (() => void) | null = null;
+    const timer = window.setTimeout(() => {
+      stopMonitor = startAutomaticAppUpdateMonitor({
+        onStateChange: (state) => {
+          setAutoUpdateNotice(state.status === 'idle' ? null : state);
+        },
+      });
+    }, 2500);
+    return () => {
+      window.clearTimeout(timer);
+      stopMonitor?.();
+    };
+  }, []);
+
+  // Production project protection & runtime domain integrity verification
+  useEffect(() => {
+    const cleanupProtection = installClientProjectProtection();
+    let cancelled = false;
+    void verifyRuntimeDomainIntegrity().then((result) => {
+      if (!cancelled && !result.authorized) {
+        setUnauthorizedCloneBlock(result);
+      }
+    });
+    return () => {
+      cancelled = true;
+      cleanupProtection();
+    };
+  }, []);
+
+  // Global Keyboard Shortcut: Ctrl+K / Cmd+K opens Global Fast Search
+  useEffect(() => {
+    const handleGlobalKeyDown = (e: KeyboardEvent) => {
+      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') {
+        if (showLoginScreen || !isLoggedIn) return;
+        e.preventDefault();
+        setIsGlobalSearchOpen((prev) => !prev);
+      }
+    };
+    window.addEventListener('keydown', handleGlobalKeyDown);
+    return () => window.removeEventListener('keydown', handleGlobalKeyDown);
+  }, [showLoginScreen, isLoggedIn]);
+
+  // Mutual Cloud SQL Notifications polling + optional native Browser Notification alerts
+  const hasBaselineNotifSyncRef = useRef<boolean>(false);
+  useEffect(() => {
+    if (!isLoggedIn || showLoginScreen) return;
+    hasBaselineNotifSyncRef.current = false;
+    let cancelled = false;
+
+    const syncNotificationsFromCloud = async () => {
+      try {
+        const cloudNotifs = await fetchCloudNotifications();
+        if (cancelled || !cloudNotifs) return;
+        const { merged, newlyArrived } = hydrateCloudNotificationsList(cloudNotifs);
+        setNotifications(merged);
+
+        if (
+          hasBaselineNotifSyncRef.current &&
+          newlyArrived.length > 0 &&
+          typeof window !== 'undefined' &&
+          'Notification' in window &&
+          window.Notification.permission === 'granted'
+        ) {
+          for (const notif of newlyArrived.slice(0, 3)) {
+            if (!notif.isRead) {
+              try {
+                new window.Notification(notif.title, {
+                  body: notif.message,
+                  icon: '/pwa-192x192.png',
+                });
+              } catch {
+                // Ignore browser notification errors in restricted contexts
+              }
+            }
+          }
+        }
+        hasBaselineNotifSyncRef.current = true;
+      } catch {
+        // Silent fallback when offline
+      }
+    };
+
+    const initialTimer = window.setTimeout(() => {
+      void syncNotificationsFromCloud();
+    }, 1400);
+    const intervalId = window.setInterval(() => {
+      void syncNotificationsFromCloud();
+    }, 45_000);
+    const handleFocus = () => {
+      void syncNotificationsFromCloud();
+    };
+    window.addEventListener('focus', handleFocus);
+
+    return () => {
+      cancelled = true;
+      window.clearTimeout(initialTimer);
+      window.clearInterval(intervalId);
+      window.removeEventListener('focus', handleFocus);
+    };
+  }, [isLoggedIn, showLoginScreen, activeUser?.id]);
 
   useEffect(() => {
     const handleNotifUpdate = () => setNotifications(getNotifications());
@@ -357,14 +901,14 @@ export default function App() {
   // Automatically restore latest employee/user snapshot on any device when opening an active session (Civil ID + PIN or Google)
   const bootRestoredUserIdRef = useRef<string | null>(null);
   useEffect(() => {
-    if (!isLoggedIn || !activeUser) {
+    if (!isLoggedIn || !activeUser || isPublicGuestUser(activeUser)) {
       bootRestoredUserIdRef.current = null;
       return;
     }
     setActiveCloudSessionCredentials({
       appUserId: activeUser.id,
       civilId: activeUser.civilId,
-      pin: activeUser.pin || '1234',
+      pin: activeUser.pin || undefined,
     });
     if (bootRestoredUserIdRef.current === activeUser.id) return;
     bootRestoredUserIdRef.current = activeUser.id;
@@ -382,7 +926,7 @@ export default function App() {
 
   // Smart Auto-Backup Memory cycle: periodically & on meaningful data updates (deduplicated via content hash)
   useEffect(() => {
-    if (!isLoggedIn || !activeUser) return;
+    if (!isLoggedIn || !activeUser || isPublicGuestUser(activeUser)) return;
 
     const timer = window.setTimeout(() => {
       void runSmartAutoBackupCycle(activeUser, { forceIntervalBypass: true });
@@ -403,7 +947,7 @@ export default function App() {
 
   // Track session restore once per browser session when already logged in
   useEffect(() => {
-    if (!isLoggedIn || !activeUser) return;
+    if (!isLoggedIn || !activeUser || isPublicGuestUser(activeUser)) return;
     if (trackedSessionUserRef.current === activeUser.id) return;
     trackedSessionUserRef.current = activeUser.id;
     const sessionKey = `masari_tracked_session_${activeUser.id}`;
@@ -424,27 +968,79 @@ export default function App() {
     });
   }, [isLoggedIn, activeUser, activeTab]);
 
-  // Track section transitions while logged in
+  // Track section transitions while logged in — AND track public/guest viewers (المشاهدين)
+  // Deferred briefly so rapid tab navigation stays 100% instant and never competes for network/CPU
   useEffect(() => {
-    if (!isLoggedIn || !activeUser || !activeTab) return;
-    const key = `${activeUser.id}:${activeTab}`;
-    const now = Date.now();
-    if (
-      lastTrackedSectionRef.current &&
-      lastTrackedSectionRef.current.key === key &&
-      now - lastTrackedSectionRef.current.at < 20_000
-    ) {
+    const timer = window.setTimeout(() => {
+      const currentSection = showLoginScreen || !isLoggedIn ? 'login' : activeTab || 'home';
+      const isGuestViewing = showLoginScreen || !isLoggedIn || !activeUser || isPublicGuestUser(activeUser);
+      const key = isGuestViewing ? `guest:${currentSection}` : `${activeUser.id}:${currentSection}`;
+      const now = Date.now();
+      if (
+        lastTrackedSectionRef.current &&
+        lastTrackedSectionRef.current.key === key &&
+        now - lastTrackedSectionRef.current.at < 20_000
+      ) {
+        return;
+      }
+      const isFirstGuestOpen = !lastTrackedSectionRef.current && isGuestViewing;
+      lastTrackedSectionRef.current = { key, at: now };
+
+      if (isGuestViewing) {
+        void trackPublicViewerActivity({
+          eventType: isFirstGuestOpen ? 'viewer_visit' : 'viewer_section',
+          section: currentSection,
+          details: isFirstGuestOpen
+            ? 'مشاهدة وفتح التطبيق بدون تسجيل دخول'
+            : `تصفح قسم ${currentSection} كزائر مشاهد`,
+        });
+        return;
+      }
+
+      void trackUserActivity({
+        appUserId: activeUser.id,
+        userName: activeUser.name,
+        civilId: activeUser.civilId,
+        eventType: 'section_visit',
+        section: currentSection,
+      });
+    }, 350);
+
+    return () => window.clearTimeout(timer);
+  }, [isLoggedIn, showLoginScreen, activeUser, activeTab]);
+
+  const refreshGlobalAdminAnalytics = useCallback(async () => {
+    if (!activeUser || !isUserAdmin(activeUser)) return;
+    setIsLoadingGlobalAnalytics(true);
+    try {
+      const serverData = await fetchAdminUsersAnalytics({
+        civilId: activeUser.civilId,
+        pin: activeUser.pin,
+      });
+      if (serverData) {
+        setGlobalAdminAnalytics(serverData);
+      } else {
+        setGlobalAdminAnalytics(computeLocalUserAnalytics(users));
+      }
+    } finally {
+      setIsLoadingGlobalAnalytics(false);
+    }
+  }, [activeUser, users]);
+
+  const handleOpenGlobalAdminAnalytics = useCallback(() => {
+    if (!activeUser || !isUserAdmin(activeUser)) return;
+    setGlobalAdminAnalytics((prev) => prev || computeLocalUserAnalytics(users));
+    setIsAdminAnalyticsModalOpen(true);
+    void refreshGlobalAdminAnalytics();
+  }, [activeUser, users, refreshGlobalAdminAnalytics]);
+
+  // Keep live registered/viewer counts synced in the top bar for the System Admin
+  useEffect(() => {
+    if (!isLoggedIn || showLoginScreen || !activeUser || !isUserAdmin(activeUser)) {
       return;
     }
-    lastTrackedSectionRef.current = { key, at: now };
-    void trackUserActivity({
-      appUserId: activeUser.id,
-      userName: activeUser.name,
-      civilId: activeUser.civilId,
-      eventType: 'section_visit',
-      section: activeTab,
-    });
-  }, [isLoggedIn, activeUser, activeTab]);
+    void refreshGlobalAdminAnalytics();
+  }, [isLoggedIn, showLoginScreen, activeUser?.id, refreshGlobalAdminAnalytics]);
 
   // Handlers for Users & Auth
   const handleSelectUser = (userId: string) => {
@@ -461,10 +1057,11 @@ export default function App() {
     setActiveCloudSessionCredentials({
       appUserId: user.id,
       civilId: user.civilId,
-      pin: user.pin || '1234',
+      pin: user.pin || undefined,
     });
     setIsLoggedIn(true, rememberSession);
     setIsLoggedInState(true);
+    setShowLoginScreen(false);
     trackedSessionUserRef.current = user.id;
     try {
       sessionStorage.setItem(`masari_tracked_session_${user.id}`, String(Date.now()));
@@ -490,12 +1087,24 @@ export default function App() {
     }
   };
 
+  const handleContinueAsPublicVisitor = () => {
+    setActiveUserId(PUBLIC_GUEST_PROFILE.id);
+    setActiveUser(PUBLIC_GUEST_PROFILE);
+    setIsLoggedInState(true);
+    setShowLoginScreen(false);
+    refreshData();
+  };
+
   const handleLogout = () => {
     trackedSessionUserRef.current = null;
     bootRestoredUserIdRef.current = null;
     logoutUser();
     void signOutGoogleAccount();
-    setIsLoggedInState(false);
+    setActiveUserId(PUBLIC_GUEST_PROFILE.id);
+    setActiveUser(PUBLIC_GUEST_PROFILE);
+    setIsLoggedInState(true);
+    setShowLoginScreen(false);
+    refreshData();
   };
 
   const handleAddUser = (
@@ -512,6 +1121,7 @@ export default function App() {
     saveLoginCredentials(created, created.pin || '1234', false);
     setIsLoggedIn(true, true);
     setIsLoggedInState(true);
+    setShowLoginScreen(false);
     trackedSessionUserRef.current = created.id;
     void trackUserActivity({
       appUserId: created.id,
@@ -571,7 +1181,7 @@ export default function App() {
       setUpdateToastMsg(result.message);
       if (result.shouldReload) {
         setTimeout(() => {
-          window.location.reload();
+          reloadAppBypassingCache(result.version);
         }, 900);
       } else {
         setIsUpdatingApp(false);
@@ -727,76 +1337,149 @@ export default function App() {
   }
 
   const pendingTasksCount = tasks.filter((t) => t.status !== 'completed').length;
+  const pendingSuggestionsCount = isPublicGuestUser(activeUser)
+    ? 0
+    : getSupportTickets(activeUser.id).filter(
+        (t) => t.id !== 'ticket_demo_1' && t.status === 'pending_review'
+      ).length;
   const isAdmin = isUserAdmin(activeUser);
+  const canAccessSchoolsDb =
+    !isPublicGuestUser(activeUser) &&
+    (isAdmin || hasUserPermission(activeUser, 'canAccessSchoolsDb'));
+  const handleOpenSchoolsDbModal = canAccessSchoolsDb
+    ? () => setIsSchoolsDbModalOpen(true)
+    : undefined;
   const canManageCirculars = isAdmin || hasUserPermission(activeUser, 'canManageCirculars');
   const canManageSchools = isAdmin || hasUserPermission(activeUser, 'canManageSchools');
   const canExportBackup = isAdmin || hasUserPermission(activeUser, 'canExportBackup');
 
-  return (
-    <div className="min-h-screen bg-slate-100 dark:bg-slate-950 text-slate-900 dark:text-slate-100 transition-colors">
-      {/* Container wrapper: adaptive layout based on layoutMode (Desktop Pro / Tablet / Mobile Frame) */}
+  if (unauthorizedCloneBlock && !unauthorizedCloneBlock.authorized) {
+    const safeOfficialUrl = /^https?:\/\//i.test(unauthorizedCloneBlock.officialUrl)
+      ? unauthorizedCloneBlock.officialUrl
+      : 'https://ais-pre-grevaiqqtcpuqpcfgzppeh-556947663162.europe-west2.run.app';
+    return (
       <div
-        className={`mx-auto transition-all duration-300 ${
+        dir={dir}
+        className="min-h-[100dvh] bg-slate-950 text-white flex items-center justify-center p-6"
+      >
+        <div className="w-full max-w-md rounded-3xl bg-slate-900 border border-rose-500/40 shadow-2xl p-6 sm:p-8 text-center space-y-5">
+          <div className="w-16 h-16 mx-auto rounded-2xl bg-rose-500/15 border border-rose-500/30 text-rose-400 flex items-center justify-center">
+            <ShieldAlert className="w-8 h-8" />
+          </div>
+          <div className="space-y-2">
+            <h1 className="text-xl font-black text-white">
+              {t('نسخة غير مصرح بتشغيلها', 'Unauthorized Copy')}
+            </h1>
+            <p className="text-sm text-slate-300 leading-relaxed">
+              {t(
+                'هذا التطبيق محمي بحقوق الملكية الفكرية لمنظومة إنجاز، ولا يُسمح بنسخ المشروع أو تشغيله خارج النطاق الرسمي المعتمد.',
+                'This application is protected under Injaz intellectual property rights and cannot be run outside its authorized domain.'
+              )}
+            </p>
+          </div>
+          <div className="text-[11px] font-mono text-slate-400 bg-slate-950/80 border border-slate-800 rounded-xl px-3 py-2">
+            {APP_COPYRIGHT_ID}
+          </div>
+          <a
+            href={safeOfficialUrl}
+            rel="noopener noreferrer"
+            className="inline-flex items-center justify-center w-full rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white font-bold text-sm px-4 py-3 transition-colors"
+          >
+            {t('الانتقال إلى الرابط الرسمي المعتمد', 'Go to Authorized Link')}
+          </a>
+        </div>
+      </div>
+    );
+  }
+
+  return (
+    <div
+      className={`min-h-[100dvh] text-slate-900 dark:text-slate-100 transition-colors app-design-canvas ${
+        layoutMode === 'mobile-frame' || layoutMode === 'tablet-compact'
+          ? ''
+          : ''
+      }`}
+    >
+      {/* Adaptive full-width responsive wrapper (Phone, iPad, Computer) */}
+      <div
+        className={`mx-auto transition-all duration-200 ${
           layoutMode === 'mobile-frame'
-            ? 'max-w-md my-0 sm:my-6'
+            ? 'w-full lg:max-w-[430px] lg:my-5'
             : layoutMode === 'tablet-compact'
-            ? 'max-w-4xl my-0 sm:my-4'
-            : 'max-w-6xl my-0 sm:my-3'
+            ? 'w-full xl:max-w-[960px] xl:my-4 xl:px-3'
+            : 'w-full'
         }`}
       >
         <div
           className={`${
             layoutMode === 'mobile-frame'
-              ? 'sm:rounded-[44px] sm:border-[10px] sm:border-slate-800 dark:sm:border-slate-800 sm:shadow-2xl overflow-hidden min-h-screen sm:min-h-[880px] flex flex-col relative bg-slate-50 dark:bg-slate-950'
-              : 'min-h-screen flex flex-col relative bg-slate-50 dark:bg-slate-950 sm:rounded-3xl sm:border border-slate-200 dark:border-slate-800 sm:shadow-xl overflow-hidden'
+              ? 'min-h-[100dvh] flex flex-col relative app-design-canvas overflow-x-clip lg:rounded-[28px] lg:border-2 lg:border-slate-300 dark:lg:border-slate-700 lg:shadow-xl'
+              : layoutMode === 'tablet-compact'
+              ? 'min-h-[100dvh] flex flex-col relative app-design-canvas overflow-x-clip xl:rounded-2xl xl:border xl:border-slate-200 dark:xl:border-slate-800 xl:shadow-lg'
+              : 'min-h-[100dvh] flex flex-col relative app-design-canvas overflow-x-clip'
           }`}
         >
-          {/* Simulated Mobile Status Bar (Visible on mobile-frame mode) */}
-          {layoutMode === 'mobile-frame' && (
-            <div className="hidden sm:flex items-center justify-between px-7 pt-3 pb-1 text-slate-900 dark:text-slate-200 text-xs font-semibold z-40 bg-white/80 dark:bg-slate-900/80 backdrop-blur-md select-none">
-              <span className="font-mono tabular-nums">
-                {new Date().toLocaleTimeString('ar-KW', { hour: '2-digit', minute: '2-digit', hour12: false })}
+          {/* Quick 1-Tap Return to Natural Full Screen when previewing Phone/iPad mode on Desktop */}
+          {layoutMode !== 'desktop-pro' && (
+            <div className="hidden lg:flex items-center justify-between gap-2 px-4 py-2 border-b border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 text-xs">
+              <span className="font-semibold text-slate-600 dark:text-slate-300">
+                {layoutMode === 'mobile-frame'
+                  ? t('معاينة وضعية الهاتف', 'Mobile Preview Mode')
+                  : t('معاينة وضعية الآيباد', 'Tablet Preview Mode')}
               </span>
-              {/* iPhone Dynamic Island Mock */}
-              <div className="w-24 h-4 bg-black rounded-full mx-auto" />
-              <div className="flex items-center gap-1.5 text-slate-600 dark:text-slate-300">
-                <Wifi className="w-3.5 h-3.5" />
-                <span className="text-[10px] font-mono">5G</span>
-                <Battery className="w-4 h-4 text-emerald-600 dark:text-emerald-400" />
-              </div>
+              <button
+                type="button"
+                onClick={() => handleSelectLayoutMode('desktop-pro')}
+                className="px-2.5 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-[11px] font-bold transition-colors cursor-pointer whitespace-nowrap"
+              >
+                {t('العودة للوضع الطبيعي', 'Return to Desktop View')}
+              </button>
             </div>
           )}
 
-          {!isLoggedIn ? (
-            <LoginView
-              users={users}
-              onLoginSuccess={handleLoginSuccess}
-              onRegisterUser={handleAddUser}
-              onCloudSnapshotSynced={refreshData}
-              onOpenAppIcon={() => setIsAppIconModalOpen(true)}
-              onOpenShareLink={() => {
-                setShareLinkInitialMode('quick');
-                setShareLinkInitialTarget('home');
-                setIsShareLinkOpen(true);
-              }}
-              onOpenCopyright={() => setIsCopyrightModalOpen(true)}
-              onOpenPrivacy={() => setIsPrivacyModalOpen(true)}
-              onUpdateApp={() => void handleUpdateApp()}
-              isUpdatingApp={isUpdatingApp}
-            />
+          {showLoginScreen || !isLoggedIn ? (
+            <Suspense
+              fallback={
+                <div className="min-h-screen flex items-center justify-center bg-slate-50 dark:bg-slate-950 text-slate-500 dark:text-slate-400">
+                  <div className="w-8 h-8 rounded-full border-2 border-slate-200 dark:border-slate-700 border-t-emerald-600 animate-spin" />
+                </div>
+              }
+            >
+              <LoginView
+                users={users}
+                onLoginSuccess={handleLoginSuccess}
+                onRegisterUser={handleAddUser}
+                onCloudSnapshotSynced={refreshData}
+                onOpenAppIcon={() => setIsAppIconModalOpen(true)}
+                onOpenShareLink={() => {
+                  setShareLinkInitialMode('quick');
+                  setShareLinkInitialTarget('home');
+                  setIsShareLinkOpen(true);
+                }}
+                onOpenCopyright={() => setIsCopyrightModalOpen(true)}
+                onOpenPrivacy={() => setIsPrivacyModalOpen(true)}
+                onUpdateApp={() => void handleUpdateApp()}
+                isUpdatingApp={isUpdatingApp}
+              />
+            </Suspense>
           ) : (
             <>
               {/* Top Bar Header */}
               <Header
                 activeUser={activeUser}
                 isDark={isDark}
-                onToggleTheme={() => setIsDark(!isDark)}
+                colorScheme={colorScheme}
+                onToggleTheme={handleToggleTheme}
                 isDeviceFrame={isDeviceFrame}
                 onToggleDeviceFrame={handleToggleDeviceFrame}
                 onOpenUserSwitcher={() => setIsUserSwitcherOpen(true)}
                 onOpenBackup={handleOpenBackup}
                 activeTab={activeTab}
-                onOpenEditProfile={() => setIsEditProfileOpen(true)}
+                onOpenEditProfile={() =>
+                  isPublicGuestUser(activeUser)
+                    ? setShowLoginScreen(true)
+                    : setIsEditProfileOpen(true)
+                }
                 onOpenThemeCustomizer={() => setIsThemeCustomizerOpen(true)}
                 onOpenInstall={() => setIsPWAInstallOpen(true)}
                 onOpenShareLink={() => {
@@ -807,405 +1490,664 @@ export default function App() {
                 onOpenAppIcon={() => setIsAppIconModalOpen(true)}
                 onRefreshApp={() => void handleUpdateApp()}
                 isUpdatingApp={isUpdatingApp}
-                usersCount={isUserAdmin(activeUser) ? users.length : undefined}
+                usersCount={
+                  isUserAdmin(activeUser)
+                    ? globalAdminAnalytics?.stats.totalUsers ?? users.length
+                    : undefined
+                }
+                onlineViewersCount={
+                  isUserAdmin(activeUser)
+                    ? globalAdminAnalytics?.viewerSummary?.onlineNowCount ?? 0
+                    : 0
+                }
                 onOpenNotifications={() => setIsNotificationsOpen(true)}
                 unreadNotificationsCount={notifications.filter((n) => !n.isRead).length}
                 onOpenCopyright={() => setIsCopyrightModalOpen(true)}
-                onOpenAiSupport={() => setActiveTab('aiAssistant')}
-                onOpenSchoolsDbModal={() => setIsSchoolsDbModalOpen(true)}
+                onOpenAiSupport={() => handleNavigateTab('aiAssistant')}
+                onOpenSchoolsDbModal={handleOpenSchoolsDbModal}
+                onOpenUsersAnalytics={
+                  isUserAdmin(activeUser) ? handleOpenGlobalAdminAnalytics : undefined
+                }
+                onOpenGlobalSearch={() => setIsGlobalSearchOpen(true)}
+                onOpenMonthlyReport={() => setIsMonthlyReportOpen(true)}
+                onOpenOnboarding={() => setIsOnboardingOpen(true)}
+                onOpenLogin={() => setShowLoginScreen(true)}
                 onLogout={() => setIsLogoutConfirmOpen(true)}
               />
 
-
               {/* Update Success Toast Banner */}
               {updateToastMsg && (
-                <div className="bg-gradient-to-r from-emerald-600 to-teal-700 text-white px-4 py-2.5 text-xs font-bold flex items-center justify-between shadow-md animate-fade-in z-20">
-                  <div className="flex items-center gap-2">
-                    <span className="w-2 h-2 rounded-full bg-white animate-ping" />
-                    <span>{updateToastMsg}</span>
+                <div className="bg-slate-900 dark:bg-slate-900 border-b border-emerald-500/30 text-white z-20 animate-fade-in">
+                  <div className="max-w-[1440px] mx-auto px-4 sm:px-6 py-2.5 text-xs font-semibold flex items-center justify-between gap-3">
+                    <span className="truncate">{updateToastMsg}</span>
+                    <button
+                      type="button"
+                      onClick={() => setUpdateToastMsg(null)}
+                      aria-label={t('إغلاق الإشعار', 'Dismiss notice')}
+                      className="text-slate-400 hover:text-white cursor-pointer text-xs px-1.5 py-0.5 rounded-md hover:bg-white/10 transition-colors shrink-0"
+                    >
+                      ✕
+                    </button>
                   </div>
-                  <button
-                    onClick={() => setUpdateToastMsg(null)}
-                    className="text-white/80 hover:text-white cursor-pointer text-xs"
-                  >
-                    ✕
-                  </button>
                 </div>
               )}
 
-              {/* Main Scrollable View Area */}
-              <main className="flex-1 p-4 sm:p-5 overflow-y-auto">
-                {activeTab === 'home' && (
-                  <HomeView
-                    activeUser={activeUser}
-                    tasks={tasks}
-                    achievements={achievements}
-                    circulars={circulars}
-                    onNavigate={(tab) => setActiveTab((tab as string) === 'teacherTasks' ? 'home' : tab)}
-                    onOpenTaskModal={() => {
-                      setTaskToEdit(undefined);
-                      setIsTaskModalOpen(true);
-                    }}
-                    onOpenCircularModal={() => setIsCircularModalOpen(true)}
-                    onToggleTaskStatus={handleToggleTaskStatus}
-                    onSelectCircular={(circ) => setSelectedCircular(circ)}
-                    onOpenCertificate={() => setIsCertificateOpen(true)}
-                    users={
-                      isUserAdmin(activeUser) || isUserDelegated(activeUser) ? users : []
-                    }
-                    onOpenUserSwitcher={isUserAdmin(activeUser) ? () => setIsUserSwitcherOpen(true) : undefined}
-                    notifications={notifications}
-                    onOpenNotifications={() => setIsNotificationsOpen(true)}
-                    onMarkNotificationAsRead={handleMarkNotificationAsRead}
-                    onOpenPresenceModal={handleOpenPresenceModal}
-                    todayPresenceRecord={todayPresenceRecord}
-                    todayPunches={todayPunches}
-                    shiftGender={shiftGender}
-                    onOpenAiSupport={() => setActiveTab('aiAssistant')}
-                    onOpenSchoolsDbModal={() => setIsSchoolsDbModalOpen(true)}
-                    onOpenManualCheckIn={() => handleOpenPresenceModal('check_in', 'manual')}
-                    onOpenShareLink={(target, mode) => {
-                      const nextTarget = target || 'home';
-                      setShareLinkInitialTarget(nextTarget);
-                      setShareLinkInitialMode(
-                        mode || (nextTarget === 'home' ? 'quick' : 'custom')
-                      );
-                      setIsShareLinkOpen(true);
-                    }}
-                    onUpdateApp={() => void handleUpdateApp()}
-                    isUpdatingApp={isUpdatingApp}
-                    onLogout={() => setIsLogoutConfirmOpen(true)}
-                  />
+              {/* Workspace Row: Right-Side Navigation Panel (RTL start) + Main Content */}
+              <div className="w-full max-w-[1440px] mx-auto flex flex-1 items-start min-w-0">
+                <Navigation
+                  activeTab={activeTab}
+                  onChangeTab={handleNavigateTab}
+                  onPrefetchTab={preloadTabChunk}
+                  pendingTasksCount={pendingTasksCount}
+                  pendingSuggestionsCount={pendingSuggestionsCount}
+                  isCompactFrame={layoutMode === 'mobile-frame'}
+                  userId={activeUser.id}
+                  userJobTitle={activeUser.jobTitle}
+                />
+
+                <div className="flex-1 min-w-0 flex flex-col">
+                  {/* Main Scrollable View Area (Keep-Alive Cache for Instant Zero-Delay Tab Switching) */}
+                  <main className="flex-1 px-3 pt-3.5 pb-6 sm:px-5 sm:pt-5 sm:pb-8 lg:px-7 lg:pt-6 lg:pb-10 overflow-x-clip">
+                {visitedTabs.has('home') && (
+                  <KeepAliveTabPane isActive={activeTab === 'home'}>
+                    <HomeView
+                      activeUser={activeUser}
+                      tasks={tasks}
+                      achievements={achievements}
+                      circulars={circulars}
+                      onNavigate={handleNavigateTab}
+                      onOpenTaskModal={() => {
+                        setTaskToEdit(undefined);
+                        setIsTaskModalOpen(true);
+                      }}
+                      onOpenCircularModal={() => setIsCircularModalOpen(true)}
+                      onToggleTaskStatus={handleToggleTaskStatus}
+                      onSelectCircular={(circ) => setSelectedCircular(circ)}
+                      onOpenCertificate={() => setIsCertificateOpen(true)}
+                      users={
+                        isUserAdmin(activeUser) || isUserDelegated(activeUser) ? users : []
+                      }
+                      onOpenUserSwitcher={isUserAdmin(activeUser) ? () => setIsUserSwitcherOpen(true) : undefined}
+                      notifications={notifications}
+                      onOpenNotifications={() => setIsNotificationsOpen(true)}
+                      onMarkNotificationAsRead={handleMarkNotificationAsRead}
+                      onOpenPresenceModal={handleOpenPresenceModal}
+                      todayPresenceRecord={todayPresenceRecord}
+                      todayPunches={todayPunches}
+                      shiftGender={shiftGender}
+                      onOpenAiSupport={() => handleNavigateTab('aiAssistant')}
+                      onOpenSchoolsDbModal={handleOpenSchoolsDbModal}
+                      onOpenManualCheckIn={() => handleOpenPresenceModal('check_in', 'manual')}
+                      onOpenShareLink={(target, mode) => {
+                        const nextTarget = target || 'home';
+                        setShareLinkInitialTarget(nextTarget);
+                        setShareLinkInitialMode(
+                          mode || (nextTarget === 'home' ? 'quick' : 'custom')
+                        );
+                        setIsShareLinkOpen(true);
+                      }}
+                      onUpdateApp={() => void handleUpdateApp()}
+                      isUpdatingApp={isUpdatingApp}
+                      onLogout={isPublicGuestUser(activeUser) ? undefined : () => setIsLogoutConfirmOpen(true)}
+                    />
+                  </KeepAliveTabPane>
                 )}
 
-                {activeTab === 'attendance' && (
-                  <AttendanceSystemView
-                    activeUser={activeUser}
-                    todayPunches={todayPunches}
-                    shiftGender={shiftGender}
-                    onChangeShiftGender={setShiftGender}
-                    onDataMutated={refreshData}
-                  />
+                {visitedTabs.has('attendance') && (
+                  <KeepAliveTabPane isActive={activeTab === 'attendance'}>
+                    <Suspense
+                      fallback={
+                        <div className="w-full py-12 flex items-center justify-center gap-2.5 text-slate-500 dark:text-slate-400">
+                          <div className="w-5 h-5 rounded-full border-2 border-slate-200 dark:border-slate-700 border-t-emerald-600 animate-spin" />
+                          <span className="text-xs font-semibold">جاري الفتح...</span>
+                        </div>
+                      }
+                    >
+                      <AttendanceSystemView
+                        activeUser={activeUser}
+                        todayPunches={todayPunches}
+                        shiftGender={shiftGender}
+                        onChangeShiftGender={setShiftGender}
+                        onDataMutated={refreshData}
+                        isActive={activeTab === 'attendance'}
+                      />
+                    </Suspense>
+                  </KeepAliveTabPane>
                 )}
 
-                {activeTab === 'teacherAttendance' && (
-                  <TeacherAttendanceSystemView
-                    activeUser={activeUser}
-                    initialStage={
-                      initialDeepLink.hasDeepLink &&
-                      (initialDeepLink.teacherStage === 'رياض أطفال' ||
-                        initialDeepLink.teacherStage === 'ابتدائي' ||
-                        initialDeepLink.teacherStage === 'متوسط' ||
-                        initialDeepLink.teacherStage === 'ثانوي')
-                        ? (initialDeepLink.teacherStage as SchoolStageType)
-                        : undefined
-                    }
-                    onDataMutated={refreshData}
-                  />
+                {visitedTabs.has('teacherAttendance') && (
+                  <KeepAliveTabPane isActive={activeTab === 'teacherAttendance'}>
+                    <Suspense
+                      fallback={
+                        <div className="w-full py-12 flex items-center justify-center gap-2.5 text-slate-500 dark:text-slate-400">
+                          <div className="w-5 h-5 rounded-full border-2 border-slate-200 dark:border-slate-700 border-t-emerald-600 animate-spin" />
+                          <span className="text-xs font-semibold">جاري الفتح...</span>
+                        </div>
+                      }
+                    >
+                      <TeacherAttendanceSystemView
+                        activeUser={activeUser}
+                        initialStage={
+                          initialDeepLink.hasDeepLink &&
+                          (initialDeepLink.teacherStage === 'رياض أطفال' ||
+                            initialDeepLink.teacherStage === 'ابتدائي' ||
+                            initialDeepLink.teacherStage === 'متوسط' ||
+                            initialDeepLink.teacherStage === 'ثانوي')
+                            ? (initialDeepLink.teacherStage as SchoolStageType)
+                            : undefined
+                        }
+                        onDataMutated={refreshData}
+                        isActive={activeTab === 'teacherAttendance'}
+                      />
+                    </Suspense>
+                  </KeepAliveTabPane>
                 )}
 
-                {activeTab === 'overtime' && (
-                  <OvertimeActualDaysView activeUser={activeUser} />
+                {visitedTabs.has('overtime') && (
+                  <KeepAliveTabPane isActive={activeTab === 'overtime'}>
+                    <Suspense
+                      fallback={
+                        <div className="w-full py-12 flex items-center justify-center gap-2.5 text-slate-500 dark:text-slate-400">
+                          <div className="w-5 h-5 rounded-full border-2 border-slate-200 dark:border-slate-700 border-t-emerald-600 animate-spin" />
+                          <span className="text-xs font-semibold">جاري الفتح...</span>
+                        </div>
+                      }
+                    >
+                      <OvertimeActualDaysView activeUser={activeUser} />
+                    </Suspense>
+                  </KeepAliveTabPane>
                 )}
 
-                {activeTab === 'leaves' && (
-                  <LeaveTypesGuideView activeUser={activeUser} />
+                {visitedTabs.has('leaves') && (
+                  <KeepAliveTabPane isActive={activeTab === 'leaves'}>
+                    <Suspense
+                      fallback={
+                        <div className="w-full py-12 flex items-center justify-center gap-2.5 text-slate-500 dark:text-slate-400">
+                          <div className="w-5 h-5 rounded-full border-2 border-slate-200 dark:border-slate-700 border-t-emerald-600 animate-spin" />
+                          <span className="text-xs font-semibold">جاري الفتح...</span>
+                        </div>
+                      }
+                    >
+                      <LeaveTypesGuideView activeUser={activeUser} />
+                    </Suspense>
+                  </KeepAliveTabPane>
                 )}
 
-                {activeTab === 'tasks' && (
-                  <TasksView
-                    tasks={tasks}
-                    userName={activeUser.name}
-                    onOpenTaskModal={(task) => {
-                      setTaskToEdit(task);
-                      setIsTaskModalOpen(true);
-                    }}
-                    onToggleTaskStatus={handleToggleTaskStatus}
-                    onToggleSubtask={handleToggleSubtask}
-                    onDeleteTask={handleDeleteTask}
-                    onOpenSchoolsDirectory={() => setIsSchoolsDirectoryOpen(true)}
-                    onSelectCircular={(circ) => setSelectedCircular(circ)}
-                    onOpenSchoolsDbModal={() => setIsSchoolsDbModalOpen(true)}
-                  />
+                {visitedTabs.has('calendar') && (
+                  <KeepAliveTabPane isActive={activeTab === 'calendar'}>
+                    <Suspense
+                      fallback={
+                        <div className="w-full py-12 flex items-center justify-center gap-2.5 text-slate-500 dark:text-slate-400">
+                          <div className="w-5 h-5 rounded-full border-2 border-slate-200 dark:border-slate-700 border-t-emerald-600 animate-spin" />
+                          <span className="text-xs font-semibold">جاري الفتح...</span>
+                        </div>
+                      }
+                    >
+                      <OfficialCalendarView />
+                    </Suspense>
+                  </KeepAliveTabPane>
                 )}
 
-                {activeTab === 'achievements' && (
-                  <AchievementsView
-                    achievements={achievements}
-                    tasks={tasks}
-                    activeUser={activeUser}
-                    onOpenAchievementModal={() => setIsAchievementModalOpen(true)}
-                    onDeleteAchievement={handleDeleteAchievement}
-                    onOpenCertificate={() => setIsCertificateOpen(true)}
-                  />
+                {visitedTabs.has('tasks') && (
+                  <KeepAliveTabPane isActive={activeTab === 'tasks'}>
+                    <Suspense
+                      fallback={
+                        <div className="w-full py-12 flex items-center justify-center gap-2.5 text-slate-500 dark:text-slate-400">
+                          <div className="w-5 h-5 rounded-full border-2 border-slate-200 dark:border-slate-700 border-t-emerald-600 animate-spin" />
+                          <span className="text-xs font-semibold">جاري الفتح...</span>
+                        </div>
+                      }
+                    >
+                      <TasksView
+                        tasks={tasks}
+                        userName={activeUser.name}
+                        onOpenTaskModal={(task) => {
+                          setTaskToEdit(task);
+                          setIsTaskModalOpen(true);
+                        }}
+                        onToggleTaskStatus={handleToggleTaskStatus}
+                        onToggleSubtask={handleToggleSubtask}
+                        onDeleteTask={handleDeleteTask}
+                        onOpenSchoolsDirectory={() => setIsSchoolsDirectoryOpen(true)}
+                        onSelectCircular={(circ) => setSelectedCircular(circ)}
+                        onOpenSchoolsDbModal={handleOpenSchoolsDbModal}
+                      />
+                    </Suspense>
+                  </KeepAliveTabPane>
                 )}
 
-                {activeTab === 'services' && (
-                  <ServicesView
-                    activeUser={activeUser}
-                    users={isUserAdmin(activeUser) ? users : []}
-                    onOpenSchoolsDirectory={() => setIsSchoolsDirectoryOpen(true)}
-                    onOpenCertificate={() => setIsCertificateOpen(true)}
-                    onOpenBackup={handleOpenBackup}
-                    onNavigateCirculars={() => setActiveTab('circulars')}
-                    onNavigateTasks={() => setActiveTab('tasks')}
-                    onNavigateExcellentWorkDays={() => setIsExcellentWorkDaysModalOpen(true)}
-                    onOpenAppIcon={() => setIsAppIconModalOpen(true)}
-                    onOpenUserSwitcher={isUserAdmin(activeUser) ? () => setIsUserSwitcherOpen(true) : undefined}
-                    onOpenPresenceModal={handleOpenPresenceModal}
+                {visitedTabs.has('achievements') && (
+                  <KeepAliveTabPane isActive={activeTab === 'achievements'}>
+                    <Suspense
+                      fallback={
+                        <div className="w-full py-12 flex items-center justify-center gap-2.5 text-slate-500 dark:text-slate-400">
+                          <div className="w-5 h-5 rounded-full border-2 border-slate-200 dark:border-slate-700 border-t-emerald-600 animate-spin" />
+                          <span className="text-xs font-semibold">جاري الفتح...</span>
+                        </div>
+                      }
+                    >
+                      <AchievementsView
+                        achievements={achievements}
+                        tasks={tasks}
+                        activeUser={activeUser}
+                        onOpenAchievementModal={() => setIsAchievementModalOpen(true)}
+                        onDeleteAchievement={handleDeleteAchievement}
+                        onOpenCertificate={() => setIsCertificateOpen(true)}
+                      />
+                    </Suspense>
+                  </KeepAliveTabPane>
+                )}
+
+                {visitedTabs.has('archive') && (
+                  <KeepAliveTabPane isActive={activeTab === 'archive'}>
+                    <Suspense
+                      fallback={
+                        <div className="w-full py-12 flex items-center justify-center gap-2.5 text-slate-500 dark:text-slate-400">
+                          <div className="w-5 h-5 rounded-full border-2 border-slate-200 dark:border-slate-700 border-t-emerald-600 animate-spin" />
+                          <span className="text-xs font-semibold">جاري الفتح...</span>
+                        </div>
+                      }
+                    >
+                      <PersonalArchiveView
+                        activeUser={activeUser}
+                        onOpenLogin={() => setShowLoginScreen(true)}
+                      />
+                    </Suspense>
+                  </KeepAliveTabPane>
+                )}
+
+                {(visitedTabs.has('services') || activeTab === 'services') && (
+                  <KeepAliveTabPane isActive={activeTab === 'services'}>
+                    <TabErrorBoundary
+                      tabLabel="الخدمات الإدارية"
+                      resetKey={`${activeUser?.id || 'guest'}-${activeTab}`}
+                    >
+                      <Suspense
+                        fallback={
+                          <div className="w-full py-12 flex items-center justify-center gap-2.5 text-slate-500 dark:text-slate-400">
+                            <div className="w-5 h-5 rounded-full border-2 border-slate-200 dark:border-slate-700 border-t-emerald-600 animate-spin" />
+                            <span className="text-xs font-semibold">جاري الفتح...</span>
+                          </div>
+                        }
+                      >
+                        <ServicesView
+                          activeUser={activeUser}
+                          users={isUserAdmin(activeUser) ? users : []}
+                          onOpenSchoolsDirectory={() => setIsSchoolsDirectoryOpen(true)}
+                          onOpenCertificate={() => setIsCertificateOpen(true)}
+                          onOpenBackup={handleOpenBackup}
+                          onNavigateCirculars={() => handleNavigateTab('circulars')}
+                          onNavigateTasks={() => handleNavigateTab('tasks')}
+                          onNavigateExcellentWorkDays={() => setIsExcellentWorkDaysModalOpen(true)}
+                          onOpenAppIcon={() => setIsAppIconModalOpen(true)}
+                          onOpenUserSwitcher={isUserAdmin(activeUser) ? () => setIsUserSwitcherOpen(true) : undefined}
+                          onOpenPresenceModal={handleOpenPresenceModal}
+                          onOpenCopyright={() => setIsCopyrightModalOpen(true)}
+                          onOpenAiSupport={() => handleNavigateTab('aiAssistant')}
+                          onOpenSchoolsDbModal={handleOpenSchoolsDbModal}
+                        />
+                      </Suspense>
+                    </TabErrorBoundary>
+                  </KeepAliveTabPane>
+                )}
+
+                {visitedTabs.has('lessonPrep') && (
+                  <KeepAliveTabPane isActive={activeTab === 'lessonPrep'}>
+                    <TabErrorBoundary
+                      tabLabel="تحضير الدروس الذكي"
+                      resetKey={`${activeUser?.id || 'guest'}-lessonPrep`}
+                    >
+                      <Suspense
+                        fallback={
+                          <div className="w-full py-12 flex items-center justify-center gap-2.5 text-slate-500 dark:text-slate-400">
+                            <div className="w-5 h-5 rounded-full border-2 border-slate-200 dark:border-slate-700 border-t-emerald-600 animate-spin" />
+                            <span className="text-xs font-semibold">جاري الفتح...</span>
+                          </div>
+                        }
+                      >
+                        <TeacherLessonPrepView activeUser={activeUser} />
+                      </Suspense>
+                    </TabErrorBoundary>
+                  </KeepAliveTabPane>
+                )}
+
+                {visitedTabs.has('aiAssistant') && (
+                  <KeepAliveTabPane isActive={activeTab === 'aiAssistant'}>
+                    <Suspense
+                      fallback={
+                        <div className="w-full py-12 flex items-center justify-center gap-2.5 text-slate-500 dark:text-slate-400">
+                          <div className="w-5 h-5 rounded-full border-2 border-slate-200 dark:border-slate-700 border-t-emerald-600 animate-spin" />
+                          <span className="text-xs font-semibold">جاري الفتح...</span>
+                        </div>
+                      }
+                    >
+                      <AiAssistantView
+                        activeUser={activeUser}
+                        tasks={tasks}
+                        teacherTasks={teacherTasks}
+                        todayPunches={todayPunches}
+                        isCompactFrame={layoutMode === 'mobile-frame'}
+                        onNavigateTab={handleNavigateTab}
+                        onDataMutated={refreshData}
+                      />
+                    </Suspense>
+                  </KeepAliveTabPane>
+                )}
+
+                {visitedTabs.has('circulars') && (
+                  <KeepAliveTabPane isActive={activeTab === 'circulars'}>
+                    <Suspense
+                      fallback={
+                        <div className="w-full py-12 flex items-center justify-center gap-2.5 text-slate-500 dark:text-slate-400">
+                          <div className="w-5 h-5 rounded-full border-2 border-slate-200 dark:border-slate-700 border-t-emerald-600 animate-spin" />
+                          <span className="text-xs font-semibold">جاري الفتح...</span>
+                        </div>
+                      }
+                    >
+                      <CircularsView
+                        circulars={circulars}
+                        activeUser={activeUser}
+                        isAdmin={canManageCirculars}
+                        onOpenCircularModal={() => setIsCircularModalOpen(true)}
+                        onSelectCircular={(circ) => setSelectedCircular(circ)}
+                        onDeleteCircular={handleDeleteCircular}
+                        onClearAllCirculars={handleClearAllCirculars}
+                        onRestoreDefaultCirculars={handleRestoreDefaultCirculars}
+                        onSaveTask={handleSaveTask}
+                      />
+                    </Suspense>
+                  </KeepAliveTabPane>
+                )}
+
+                {visitedTabs.has('suggestions') && (
+                  <KeepAliveTabPane isActive={activeTab === 'suggestions'}>
+                    <Suspense
+                      fallback={
+                        <div className="w-full py-12 flex items-center justify-center gap-2.5 text-slate-500 dark:text-slate-400">
+                          <div className="w-5 h-5 rounded-full border-2 border-slate-200 dark:border-slate-700 border-t-emerald-600 animate-spin" />
+                          <span className="text-xs font-semibold">جاري الفتح...</span>
+                        </div>
+                      }
+                    >
+                      <SuggestionsInquiriesView
+                        activeUser={activeUser}
+                        onOpenLogin={() => setShowLoginScreen(true)}
+                        onDataMutated={refreshData}
+                      />
+                    </Suspense>
+                  </KeepAliveTabPane>
+                )}
+                  </main>
+
+                  {/* Official Application Copyright & Legal Footer */}
+                  <AppFooter
                     onOpenCopyright={() => setIsCopyrightModalOpen(true)}
-                    onOpenAiSupport={() => setActiveTab('aiAssistant')}
-                    onOpenSchoolsDbModal={() => setIsSchoolsDbModalOpen(true)}
+                    onOpenPrivacy={() => setIsPrivacyModalOpen(true)}
                   />
-                )}
-
-                {activeTab === 'aiAssistant' && (
-                  <AiAssistantView
-                    activeUser={activeUser}
-                    tasks={tasks}
-                    teacherTasks={teacherTasks}
-                    todayPunches={todayPunches}
-                    isCompactFrame={isDeviceFrame}
-                    onNavigateTab={(tab) => setActiveTab((tab as string) === 'teacherTasks' ? 'home' : tab)}
-                    onDataMutated={refreshData}
-                  />
-                )}
-
-
-                {activeTab === 'circulars' && (
-                  <CircularsView
-                    circulars={circulars}
-                    isAdmin={canManageCirculars}
-                    onOpenCircularModal={() => setIsCircularModalOpen(true)}
-                    onSelectCircular={(circ) => setSelectedCircular(circ)}
-                    onDeleteCircular={handleDeleteCircular}
-                    onClearAllCirculars={handleClearAllCirculars}
-                    onRestoreDefaultCirculars={handleRestoreDefaultCirculars}
-                  />
-                )}
-              </main>
-
-              {/* Official Application Copyright & Legal Footer */}
-              <AppFooter
-                onOpenCopyright={() => setIsCopyrightModalOpen(true)}
-                onOpenPrivacy={() => setIsPrivacyModalOpen(true)}
-              />
-
-              {/* Mobile Bottom Navigation */}
-              <Navigation
-                activeTab={activeTab}
-                onChangeTab={(tab) => setActiveTab(tab)}
-                pendingTasksCount={pendingTasksCount}
-              />
+                </div>
+              </div>
             </>
           )}
         </div>
       </div>
 
-      {/* Global Interactive Modals */}
-      <UserSwitcherModal
-        isOpen={isUserSwitcherOpen}
-        onClose={() => setIsUserSwitcherOpen(false)}
-        users={users}
-        activeUserId={activeUser.id}
-        onSelectUser={handleSelectUser}
-        onAddUser={handleAddUser}
-        onUpdateUser={handleUpdateUser}
-        onPurgeUsers={handlePurgeUsers}
-        onRefreshUsers={refreshData}
-        onLogout={() => {
-          setIsUserSwitcherOpen(false);
-          setIsLogoutConfirmOpen(true);
-        }}
-      />
+      {/* Global Interactive Modals (Lazy-Loaded Strictly On Demand) */}
+      <Suspense fallback={null}>
+        {isUserSwitcherOpen && (
+          <UserSwitcherModal
+            isOpen={isUserSwitcherOpen}
+            onClose={() => setIsUserSwitcherOpen(false)}
+            users={users}
+            activeUserId={activeUser.id}
+            onSelectUser={handleSelectUser}
+            onAddUser={handleAddUser}
+            onUpdateUser={handleUpdateUser}
+            onPurgeUsers={handlePurgeUsers}
+            onRefreshUsers={refreshData}
+            onLogout={() => {
+              setIsUserSwitcherOpen(false);
+              setIsLogoutConfirmOpen(true);
+            }}
+          />
+        )}
 
-      <EditProfileModal
-        isOpen={isEditProfileOpen}
-        onClose={() => setIsEditProfileOpen(false)}
-        user={activeUser}
-        onSave={handleUpdateUser}
-        onAccountDeleted={() => {
-          setIsEditProfileOpen(false);
-          setIsLoggedInState(false);
-          refreshData();
-        }}
-      />
+        {isEditProfileOpen && (
+          <EditProfileModal
+            isOpen={isEditProfileOpen}
+            onClose={() => setIsEditProfileOpen(false)}
+            user={activeUser}
+            onSave={handleUpdateUser}
+            onAccountDeleted={() => {
+              setIsEditProfileOpen(false);
+              handleContinueAsPublicVisitor();
+            }}
+          />
+        )}
 
-      <TaskModal
-        isOpen={isTaskModalOpen}
-        onClose={() => {
-          setIsTaskModalOpen(false);
-          setTaskToEdit(undefined);
-        }}
-        activeUserId={activeUser.id}
-        taskToEdit={taskToEdit}
-        onSave={handleSaveTask}
-      />
+        {isTaskModalOpen && (
+          <TaskModal
+            isOpen={isTaskModalOpen}
+            onClose={() => {
+              setIsTaskModalOpen(false);
+              setTaskToEdit(undefined);
+            }}
+            activeUserId={activeUser.id}
+            taskToEdit={taskToEdit}
+            canAccessSchoolsDb={canAccessSchoolsDb}
+            onSave={handleSaveTask}
+          />
+        )}
 
-      <AchievementModal
-        isOpen={isAchievementModalOpen}
-        onClose={() => setIsAchievementModalOpen(false)}
-        activeUserId={activeUser.id}
-        onSave={handleSaveAchievement}
-      />
+        {isAchievementModalOpen && (
+          <AchievementModal
+            isOpen={isAchievementModalOpen}
+            onClose={() => setIsAchievementModalOpen(false)}
+            activeUserId={activeUser.id}
+            onSave={handleSaveAchievement}
+          />
+        )}
 
-      <CircularModal
-        isOpen={isCircularModalOpen}
-        isAdmin={canManageCirculars}
-        onClose={() => setIsCircularModalOpen(false)}
-        onSave={handleSaveCircular}
-      />
+        {isCircularModalOpen && (
+          <CircularModal
+            isOpen={isCircularModalOpen}
+            isAdmin={canManageCirculars}
+            onClose={() => setIsCircularModalOpen(false)}
+            onSave={handleSaveCircular}
+          />
+        )}
 
-      <CircularPdfModal
-        circular={selectedCircular}
-        onClose={() => setSelectedCircular(null)}
-      />
+        {selectedCircular && (
+          <CircularPdfModal
+            circular={selectedCircular}
+            onClose={() => setSelectedCircular(null)}
+          />
+        )}
 
-      <CertificateViewModal
-        isOpen={isCertificateOpen}
-        onClose={() => setIsCertificateOpen(false)}
-        activeUser={activeUser}
-      />
+        {isCertificateOpen && (
+          <CertificateViewModal
+            isOpen={isCertificateOpen}
+            onClose={() => setIsCertificateOpen(false)}
+            activeUser={activeUser}
+          />
+        )}
 
-      <BackupModal
-        isOpen={isBackupOpen}
-        isAdmin={canExportBackup}
-        activeUser={activeUser}
-        onClose={() => setIsBackupOpen(false)}
-        onDataChanged={refreshData}
-      />
+        {isBackupOpen && (
+          <BackupModal
+            isOpen={isBackupOpen}
+            isAdmin={canExportBackup}
+            activeUser={activeUser}
+            onClose={() => setIsBackupOpen(false)}
+            onDataChanged={refreshData}
+          />
+        )}
 
-      <SchoolsDirectoryModal
-        isOpen={isSchoolsDirectoryOpen}
-        isAdmin={canManageSchools}
-        onClose={() => setIsSchoolsDirectoryOpen(false)}
-        schools={schools}
-        onSchoolsChanged={refreshData}
-        onOpenSchoolsDbModal={() => setIsSchoolsDbModalOpen(true)}
-        onSelectSchool={(schoolName, stage, district) => {
-          setTaskToEdit(undefined);
-          setIsTaskModalOpen(true);
-        }}
-      />
+        {isSchoolsDirectoryOpen && (
+          <SchoolsDirectoryModal
+            isOpen={isSchoolsDirectoryOpen}
+            isAdmin={canManageSchools}
+            onClose={() => setIsSchoolsDirectoryOpen(false)}
+            schools={schools}
+            onSchoolsChanged={refreshData}
+            onOpenSchoolsDbModal={handleOpenSchoolsDbModal}
+            onSelectSchool={(schoolName, stage, district) => {
+              setTaskToEdit(undefined);
+              setIsTaskModalOpen(true);
+            }}
+          />
+        )}
 
-      <SchoolDatabaseNumbersModal
-        isOpen={isSchoolsDbModalOpen}
-        onClose={() => setIsSchoolsDbModalOpen(false)}
-        onSelectSchool={(sch) => {
-          setTaskToEdit(undefined);
-          setIsTaskModalOpen(true);
-        }}
-      />
+        {isSchoolsDbModalOpen && canAccessSchoolsDb && (
+          <SchoolDatabaseNumbersModal
+            isOpen={isSchoolsDbModalOpen && canAccessSchoolsDb}
+            canAccess={canAccessSchoolsDb}
+            onClose={() => setIsSchoolsDbModalOpen(false)}
+            onSelectSchool={(sch) => {
+              setTaskToEdit(undefined);
+              setIsTaskModalOpen(true);
+            }}
+          />
+        )}
 
+        {isThemeCustomizerOpen && (
+          <ThemeCustomizerModal
+            isOpen={isThemeCustomizerOpen}
+            onClose={() => setIsThemeCustomizerOpen(false)}
+            activeThemeId={themeId}
+            onSelectTheme={handleSelectTheme}
+            layoutMode={layoutMode}
+            onSelectLayoutMode={handleSelectLayoutMode}
+            cardStyle={cardStyle}
+            onSelectCardStyle={handleSelectCardStyle}
+            isDark={isDark}
+            colorScheme={colorScheme}
+            systemPrefersDark={systemPrefersDark}
+            onSelectColorScheme={handleSelectColorScheme}
+            onToggleTheme={handleToggleTheme}
+            onApplyFullDesign={handleApplyFullDesign}
+          />
+        )}
 
-      <ThemeCustomizerModal
-        isOpen={isThemeCustomizerOpen}
-        onClose={() => setIsThemeCustomizerOpen(false)}
-        activeThemeId={themeId}
-        onSelectTheme={handleSelectTheme}
-        layoutMode={layoutMode}
-        onSelectLayoutMode={handleSelectLayoutMode}
-        cardStyle={cardStyle}
-        onSelectCardStyle={handleSelectCardStyle}
-        isDark={isDark}
-        onToggleTheme={() => setIsDark(!isDark)}
-      />
+        {isPWAInstallOpen && (
+          <PWAInstallModal
+            isOpen={isPWAInstallOpen}
+            onClose={() => setIsPWAInstallOpen(false)}
+          />
+        )}
 
-      <PWAInstallModal
-        isOpen={isPWAInstallOpen}
-        onClose={() => setIsPWAInstallOpen(false)}
-      />
+        {isShareLinkOpen && (
+          <ShareWebLinkModal
+            isOpen={isShareLinkOpen}
+            onClose={() => setIsShareLinkOpen(false)}
+            initialMode={shareLinkInitialMode}
+            initialTarget={shareLinkInitialTarget}
+            onUpdateApp={() => void handleUpdateApp()}
+            onOpenInstallModal={() => {
+              setIsShareLinkOpen(false);
+              setIsPWAInstallOpen(true);
+            }}
+            isUpdatingApp={isUpdatingApp}
+            canManageOfficialWebUrl={isLoggedIn && Boolean(activeUser && isUserAdmin(activeUser))}
+            activeUser={activeUser}
+          />
+        )}
 
-      <ShareWebLinkModal
-        isOpen={isShareLinkOpen}
-        onClose={() => setIsShareLinkOpen(false)}
-        initialMode={shareLinkInitialMode}
-        initialTarget={shareLinkInitialTarget}
-        onUpdateApp={() => void handleUpdateApp()}
-        isUpdatingApp={isUpdatingApp}
-        canManageOfficialWebUrl={isLoggedIn && Boolean(activeUser && isUserAdmin(activeUser))}
-        activeUser={activeUser}
-      />
+        {isAdminAnalyticsModalOpen && isUserAdmin(activeUser) && globalAdminAnalytics && (
+          <UsersAnalyticsModal
+            analytics={globalAdminAnalytics}
+            adminName={activeUser.name}
+            isLoading={isLoadingGlobalAnalytics}
+            onRefresh={() => void refreshGlobalAdminAnalytics()}
+            onOpenUserSwitcher={() => setIsUserSwitcherOpen(true)}
+            onClose={() => setIsAdminAnalyticsModalOpen(false)}
+          />
+        )}
 
-      <AppIconModal
-        isOpen={isAppIconModalOpen}
-        onClose={() => setIsAppIconModalOpen(false)}
-      />
+        {isAppIconModalOpen && (
+          <AppIconModal
+            isOpen={isAppIconModalOpen}
+            onClose={() => setIsAppIconModalOpen(false)}
+          />
+        )}
 
-      <NotificationsModal
-        isOpen={isNotificationsOpen}
-        onClose={() => setIsNotificationsOpen(false)}
-        notifications={notifications}
-        onMarkAsRead={handleMarkNotificationAsRead}
-        onMarkAllAsRead={handleMarkAllNotificationsAsRead}
-        onDeleteNotification={handleDeleteNotification}
-        onNavigateTab={(tab) => {
-          setActiveTab(
-            tab === 'teacherTasks' || tab === 'teacherAttendance'
-              ? 'home'
-              : (tab as TabType)
-          );
-          setIsNotificationsOpen(false);
-        }}
-        onOpenPresenceModal={handleOpenPresenceModal}
-        onSendCoffeeBreak={handleSendCoffeeBreak}
-      />
+        {isNotificationsOpen && (
+          <NotificationsModal
+            isOpen={isNotificationsOpen}
+            onClose={() => setIsNotificationsOpen(false)}
+            notifications={notifications}
+            onMarkAsRead={handleMarkNotificationAsRead}
+            onMarkAllAsRead={handleMarkAllNotificationsAsRead}
+            onDeleteNotification={handleDeleteNotification}
+            onNavigateTab={(tab) => {
+              handleNavigateTab(
+                tab === 'teacherTasks' || tab === 'teacherAttendance'
+                  ? 'home'
+                  : (tab as TabType)
+              );
+              setIsNotificationsOpen(false);
+            }}
+            onOpenPresenceModal={handleOpenPresenceModal}
+            onSendCoffeeBreak={handleSendCoffeeBreak}
+          />
+        )}
 
-      {/* Official Workday Presence & Attendance Biometric Modal (تسجيل دخول · إثبات تواجد · تسجيل خروج) */}
-      {activeUser && (
-        <PresenceBiometricModal
-          isOpen={isPresenceModalOpen}
-          onClose={() => setIsPresenceModalOpen(false)}
-          activeUser={activeUser}
-          initialPunchType={targetPunchType}
-          initialTab={targetPresenceTab}
-          todayPunches={todayPunches}
-          onSavePresence={(rec) => {
-            addPresenceRecord(rec);
-            refreshData();
-          }}
-          todayRecord={todayPresenceRecord}
-          shiftGender={shiftGender}
-          onChangeShiftGender={setShiftGender}
-          previewArrivalTime={previewArrivalTime}
-          onChangePreviewArrivalTime={setPreviewArrivalTime}
-        />
-      )}
+        {/* Official Workday Presence & Attendance Biometric Modal (تسجيل دخول · إثبات تواجد · تسجيل خروج) */}
+        {isPresenceModalOpen && activeUser && (
+          <PresenceBiometricModal
+            isOpen={isPresenceModalOpen}
+            onClose={() => setIsPresenceModalOpen(false)}
+            activeUser={activeUser}
+            initialPunchType={targetPunchType}
+            initialTab={targetPresenceTab}
+            todayPunches={todayPunches}
+            onSavePresence={(rec) => {
+              addPresenceRecord(rec);
+              refreshData();
+            }}
+            todayRecord={todayPresenceRecord}
+            shiftGender={shiftGender}
+            onChangeShiftGender={setShiftGender}
+            previewArrivalTime={previewArrivalTime}
+            onChangePreviewArrivalTime={setPreviewArrivalTime}
+          />
+        )}
 
-      {/* Global Cross-Tab Presence Proof Siren Alarm Monitor */}
+        {/* Logout Confirmation Modal */}
+        {isLogoutConfirmOpen && activeUser && (
+          <LogoutConfirmationModal
+            isOpen={isLogoutConfirmOpen}
+            onClose={() => setIsLogoutConfirmOpen(false)}
+            onConfirmLogout={() => {
+              setIsLogoutConfirmOpen(false);
+              handleLogout();
+            }}
+            activeUser={activeUser}
+          />
+        )}
+
+        {/* Official Copyright & Legal Rights Modal */}
+        {isCopyrightModalOpen && (
+          <CopyrightModal
+            isOpen={isCopyrightModalOpen}
+            onClose={() => setIsCopyrightModalOpen(false)}
+          />
+        )}
+
+        {/* Privacy Policy Modal (Google Play & Apple App Store Compliant) */}
+        {isPrivacyModalOpen && (
+          <PrivacyPolicyModal
+            isOpen={isPrivacyModalOpen}
+            onClose={() => setIsPrivacyModalOpen(false)}
+          />
+        )}
+      </Suspense>
+
+      {/* Global Silent Smartwatch Notification Monitor */}
       {isLoggedIn && activeUser && (
-        <GlobalPresenceSirenMonitor
+        <GlobalSmartwatchAlertMonitor
           activeUser={activeUser}
-          activeTab={activeTab}
-          onNavigateAttendanceTab={(tab) => setActiveTab(tab)}
-          onDataMutated={refreshData}
+          shiftGender={shiftGender}
         />
       )}
-
-      {/* Logout Confirmation Modal */}
-      {activeUser && (
-        <LogoutConfirmationModal
-          isOpen={isLogoutConfirmOpen}
-          onClose={() => setIsLogoutConfirmOpen(false)}
-          onConfirmLogout={() => {
-            setIsLogoutConfirmOpen(false);
-            handleLogout();
-          }}
-          activeUser={activeUser}
-        />
-      )}
-
-      {/* Official Copyright & Legal Rights Modal */}
-      <CopyrightModal
-        isOpen={isCopyrightModalOpen}
-        onClose={() => setIsCopyrightModalOpen(false)}
-      />
-
-      {/* Privacy Policy Modal (Google Play & Apple App Store Compliant) */}
-      <PrivacyPolicyModal
-        isOpen={isPrivacyModalOpen}
-        onClose={() => setIsPrivacyModalOpen(false)}
-      />
 
       {/* Excellent Work Days Calculator Standalone Modal */}
       {isExcellentWorkDaysModalOpen && (
@@ -1231,11 +2173,119 @@ export default function App() {
               </button>
             </div>
             <div className="overflow-y-auto p-4 sm:p-5">
-              <TeacherExcellentWorkDaysSection activeUser={activeUser} />
+              <Suspense
+                fallback={
+                  <div className="py-10 flex items-center justify-center">
+                    <div className="w-7 h-7 rounded-full border-2 border-slate-200 dark:border-slate-700 border-t-emerald-600 animate-spin" />
+                  </div>
+                }
+              >
+                <TeacherExcellentWorkDaysSection activeUser={activeUser} />
+              </Suspense>
             </div>
           </div>
         </div>
       )}
+      {/* Global Fast Search Modal (Ctrl+K) */}
+      {isGlobalSearchOpen && (
+        <Suspense fallback={null}>
+          <GlobalSearchModal
+            isOpen={isGlobalSearchOpen}
+            onClose={() => setIsGlobalSearchOpen(false)}
+            circulars={circulars}
+            tasks={tasks}
+            achievements={achievements}
+            schools={schools}
+            canAccessSchoolsDb={canAccessSchoolsDb}
+            onNavigateTab={handleNavigateTab}
+            onSelectCircular={(circ) => setSelectedCircular(circ)}
+            onOpenMonthlyReport={() => setIsMonthlyReportOpen(true)}
+            onOpenNotifications={() => setIsNotificationsOpen(true)}
+            onOpenBackup={handleOpenBackup}
+            onOpenSchoolsDirectory={() => setIsSchoolsDirectoryOpen(true)}
+            onOpenSchoolsDbModal={handleOpenSchoolsDbModal}
+          />
+        </Suspense>
+      )}
+
+      {/* Unified Monthly Executive Report Modal */}
+      {isMonthlyReportOpen && (
+        <Suspense fallback={null}>
+          <UnifiedMonthlyReportModal
+            isOpen={isMonthlyReportOpen}
+            onClose={() => setIsMonthlyReportOpen(false)}
+            activeUser={activeUser}
+            tasks={tasks}
+            achievements={achievements}
+          />
+        </Suspense>
+      )}
+
+      {/* 3-Step Quick Onboarding Setup Wizard */}
+      {isOnboardingOpen && activeUser && (
+        <Suspense fallback={null}>
+          <OnboardingWizardModal
+            isOpen={isOnboardingOpen}
+            activeUser={activeUser}
+            shiftGender={shiftGender}
+            onClose={() => setIsOnboardingOpen(false)}
+          />
+        </Suspense>
+      )}
+
+      {/* Automatic App Update Notice (shown only when a newer build is actively applying) */}
+      {autoUpdateNotice && autoUpdateNotice.status !== 'idle' && (
+        <div
+          role="status"
+          aria-live="polite"
+          className="fixed bottom-20 md:bottom-5 left-1/2 -translate-x-1/2 z-[80] w-[calc(100%-1.5rem)] max-w-md rounded-2xl bg-slate-900/95 dark:bg-slate-950/95 text-white border border-emerald-500/40 shadow-2xl backdrop-blur-md px-4 py-3 flex items-center justify-between gap-3"
+        >
+          <div className="flex items-center gap-2.5 min-w-0">
+            <RefreshCw
+              className={`w-4 h-4 text-emerald-400 shrink-0 ${
+                autoUpdateNotice.status === 'updating' ? 'animate-spin' : ''
+              }`}
+            />
+            <span className="text-xs sm:text-sm font-semibold leading-snug">
+              {autoUpdateNotice.status === 'updating'
+                ? t(
+                    `جاري تحديث التطبيق تلقائياً إلى أحدث إصدار${
+                      autoUpdateNotice.targetReleaseTag
+                        ? ` (${autoUpdateNotice.targetReleaseTag})`
+                        : ''
+                    }...`,
+                    `Automatically updating to the latest release${
+                      autoUpdateNotice.targetReleaseTag
+                        ? ` (${autoUpdateNotice.targetReleaseTag})`
+                        : ''
+                    }...`
+                  )
+                : t(
+                    `يتوفر إصدار أحدث${
+                      autoUpdateNotice.targetReleaseTag
+                        ? ` (${autoUpdateNotice.targetReleaseTag})`
+                        : ''
+                    } — سيتم التحديث تلقائياً فور انتهائك من الكتابة`,
+                    `A newer version${
+                      autoUpdateNotice.targetReleaseTag
+                        ? ` (${autoUpdateNotice.targetReleaseTag})`
+                        : ''
+                    } is available — it will apply once you finish typing`
+                  )}
+            </span>
+          </div>
+          {autoUpdateNotice.status === 'deferred' && (
+            <button
+              type="button"
+              onClick={autoUpdateNotice.applyNow}
+              className="shrink-0 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold px-3 py-1.5 transition-colors cursor-pointer"
+            >
+              {t('تحديث الآن', 'Update Now')}
+            </button>
+          )}
+        </div>
+      )}
+
       {/* Subtle Offline Connectivity Indicator */}
       <OfflineIndicator />
     </div>

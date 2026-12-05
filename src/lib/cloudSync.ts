@@ -14,8 +14,13 @@ import type {
   Task,
   TeacherTask,
   Achievement,
+  Circular,
+  SchoolItem,
+  AppNotification,
   AiChatSession,
   SupportTicket,
+  PersonalDocument,
+  PersonalDocumentCategory,
   AppDepartmentStat,
   AppUserStatsSummary,
   AppUserRecentEntry,
@@ -30,8 +35,9 @@ import type {
   EmployeeDirectoryResponse,
 } from '../types.ts';
 
-// Store Firebase ID Token strictly in memory (never in localStorage)
+// Store Firebase ID Token & server-signed app session token strictly in memory (never in localStorage/sessionStorage)
 let inMemoryIdToken: string | null = null;
+let inMemoryAppSessionToken: string | null = null;
 let currentFirebaseUser: User | null = null;
 
 export interface ActiveSessionAuthCredentials {
@@ -42,16 +48,46 @@ export interface ActiveSessionAuthCredentials {
 
 let inMemorySessionCredentials: ActiveSessionAuthCredentials | null = null;
 
+export function setActiveAppSessionToken(token: string | null): void {
+  inMemoryAppSessionToken = token && token.trim() ? token.trim() : null;
+}
+
+export function getActiveAppSessionToken(): string | null {
+  return inMemoryAppSessionToken;
+}
+
 export function setActiveCloudSessionCredentials(
   creds: ActiveSessionAuthCredentials | null
 ): void {
-  inMemorySessionCredentials = creds
-    ? {
-        appUserId: creds.appUserId,
-        civilId: creds.civilId,
-        pin: creds.pin,
-      }
-    : null;
+  if (!creds) {
+    inMemorySessionCredentials = null;
+    inMemoryAppSessionToken = null;
+    return;
+  }
+  const sameUser =
+    Boolean(
+      inMemorySessionCredentials &&
+        ((creds.appUserId && inMemorySessionCredentials.appUserId === creds.appUserId) ||
+          (creds.civilId && inMemorySessionCredentials.civilId === creds.civilId))
+    );
+  const incomingPin = creds.pin ? creds.pin.trim() : '';
+  const preservedPin =
+    sameUser && inMemorySessionCredentials?.pin ? inMemorySessionCredentials.pin : '';
+  const finalPin =
+    incomingPin && incomingPin !== '1234'
+      ? incomingPin
+      : preservedPin || incomingPin;
+
+  if (!sameUser && inMemorySessionCredentials) {
+    // Switching to a different user clears any stale session token from the previous user
+    inMemoryAppSessionToken = null;
+  }
+
+  inMemorySessionCredentials = {
+    appUserId: creds.appUserId,
+    civilId: creds.civilId,
+    pin: finalPin || undefined,
+  };
 }
 
 function getActiveCivilSessionCredentials(): ActiveSessionAuthCredentials | null {
@@ -66,7 +102,9 @@ function getActiveCivilSessionCredentials(): ActiveSessionAuthCredentials | null
         localStorage.getItem('masari_remember_login_v1') === 'true');
     if (!isSessionActive) return null;
 
-    const activeId = localStorage.getItem('masari_active_user_id');
+    const activeId =
+      localStorage.getItem('masari_active_user_id_v1') ||
+      localStorage.getItem('masari_active_user_id');
     const rawUsers = localStorage.getItem('masari_users_v1');
     if (!activeId || !rawUsers) return null;
     const parsed = JSON.parse(rawUsers);
@@ -78,6 +116,31 @@ function getActiveCivilSessionCredentials(): ActiveSessionAuthCredentials | null
         civilId: matched.civilId,
         pin: matched.pin,
       };
+    }
+
+    // Fallback: cloud snapshot strips user PINs, so check remembered login credentials for this active user
+    if (matched && matched.civilId) {
+      const rawSaved = localStorage.getItem('masari_saved_login_credentials_v1');
+      if (rawSaved) {
+        const savedList = JSON.parse(rawSaved);
+        if (Array.isArray(savedList)) {
+          const cleanActiveCivil = String(matched.civilId).replace(/\D/g, '');
+          const savedMatch = savedList.find(
+            (c: any) =>
+              c &&
+              c.pin &&
+              (c.userId === matched.id ||
+                (cleanActiveCivil && String(c.civilId || '').replace(/\D/g, '') === cleanActiveCivil))
+          );
+          if (savedMatch?.pin) {
+            return {
+              appUserId: matched.id,
+              civilId: matched.civilId,
+              pin: String(savedMatch.pin),
+            };
+          }
+        }
+      }
     }
   } catch {
     // Ignore storage read errors
@@ -99,6 +162,9 @@ export interface CloudBootstrapSnapshot {
   achievements?: Achievement[];
   aiChatSessions?: AiChatSession[];
   aiSupportTickets?: SupportTicket[];
+  circulars?: Circular[];
+  schools?: SchoolItem[];
+  notifications?: AppNotification[];
 }
 
 export function getActiveGoogleIdentity(): GoogleIdentityInfo | null {
@@ -254,14 +320,17 @@ export async function signOutGoogleAccount(): Promise<void> {
 
 async function authorizedFetch(url: string, init: RequestInit = {}): Promise<Response | null> {
   const token = await getFreshBearerToken();
-  const civilCreds = token ? null : getActiveCivilSessionCredentials();
-  if (!token && (!civilCreds?.civilId || !civilCreds?.pin)) {
+  const sessionToken = token ? null : inMemoryAppSessionToken;
+  const civilCreds = token || sessionToken ? null : getActiveCivilSessionCredentials();
+  if (!token && !sessionToken && (!civilCreds?.civilId || !civilCreds?.pin)) {
     return null;
   }
 
   const headers = new Headers(init.headers || {});
   if (token) {
     headers.set('Authorization', `Bearer ${token}`);
+  } else if (sessionToken) {
+    headers.set('x-app-session-token', sessionToken);
   } else if (civilCreds?.civilId && civilCreds?.pin) {
     headers.set('x-auth-civil-id', civilCreds.civilId);
     headers.set('x-auth-pin', civilCreds.pin);
@@ -360,6 +429,9 @@ export async function syncCivilPinSessionWithDb(payload: {
         civilId: data.user.civilId,
         pin: data.user.pin || payload.pin,
       });
+    }
+    if (typeof data?.sessionToken === 'string' && data.sessionToken) {
+      setActiveAppSessionToken(data.sessionToken);
     }
     return {
       authenticated: true,
@@ -511,6 +583,60 @@ function saveLocalActivityRecord(params: {
   }
 }
 
+export function getOrCreatePublicVisitorId(): string {
+  const key = 'injaz_public_visitor_id_v1';
+  try {
+    const existing = localStorage.getItem(key);
+    if (existing && /^visitor_[a-zA-Z0-9_-]{6,48}$/.test(existing)) {
+      return existing;
+    }
+    const rand =
+      typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
+        ? crypto.randomUUID().replace(/-/g, '').slice(0, 14)
+        : `${Date.now().toString(36)}${Math.random().toString(36).slice(2, 10)}`;
+    const nextId = `visitor_${rand}`;
+    localStorage.setItem(key, nextId);
+    return nextId;
+  } catch {
+    return `visitor_${Date.now().toString(36)}`;
+  }
+}
+
+export async function trackPublicViewerActivity(params: {
+  eventType: 'viewer_visit' | 'viewer_section';
+  section?: string;
+  details?: string;
+}): Promise<void> {
+  const visitorId = getOrCreatePublicVisitorId();
+  const deviceSummary = detectClientDeviceSummary();
+  saveLocalActivityRecord({
+    appUserId: visitorId,
+    userName: 'مشاهد / زائر',
+    eventType: params.eventType,
+    section: params.section || 'home',
+    loginMethod: 'public_viewer',
+    details: params.details || 'مشاهدة وتصفح التطبيق',
+    deviceSummary,
+  });
+
+  try {
+    await fetch('/api/db/activity/track', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        appUserId: visitorId,
+        eventType: params.eventType,
+        section: params.section || 'home',
+        loginMethod: 'public_viewer',
+        deviceSummary,
+        details: params.details || 'مشاهدة وتصفح التطبيق',
+      }),
+    });
+  } catch {
+    // Silent background viewer tracking fallback
+  }
+}
+
 export async function trackUserActivity(params: {
   appUserId: string;
   userName: string;
@@ -531,6 +657,8 @@ export async function trackUserActivity(params: {
     const headers: Record<string, string> = { 'Content-Type': 'application/json' };
     if (token) {
       headers.Authorization = `Bearer ${token}`;
+    } else if (inMemoryAppSessionToken) {
+      headers['x-app-session-token'] = inMemoryAppSessionToken;
     }
     await fetch('/api/db/activity/track', {
       method: 'POST',
@@ -559,6 +687,8 @@ export async function fetchAdminUsersAnalytics(activeAdmin?: {
     const headers: Record<string, string> = { 'Content-Type': 'application/json' };
     if (token) {
       headers.Authorization = `Bearer ${token}`;
+    } else if (inMemoryAppSessionToken) {
+      headers['x-app-session-token'] = inMemoryAppSessionToken;
     }
 
     const res = await fetch('/api/db/users/analytics', {
@@ -595,6 +725,8 @@ export async function fetchEmployeeDirectory(activeUser?: {
     const headers: Record<string, string> = { 'Content-Type': 'application/json' };
     if (token) {
       headers.Authorization = `Bearer ${token}`;
+    } else if (inMemoryAppSessionToken) {
+      headers['x-app-session-token'] = inMemoryAppSessionToken;
     }
 
     const res = await fetch('/api/db/users/directory', {
@@ -760,10 +892,109 @@ export function computeLocalUserAnalytics(
       return b.id.localeCompare(a.id);
     });
 
+  const fifteenMinsAgo = Date.now() - 15 * 60 * 1000;
+  const localViewerMap = new Map<
+    string,
+    {
+      visitorId: string;
+      label: string;
+      viewerType: 'guest' | 'registered';
+      civilId?: string;
+      role?: 'admin' | 'employee';
+      firstSeenMs: number;
+      lastSeenMs: number;
+      totalViews: number;
+      lastSection?: string;
+      sections: Map<string, number>;
+      deviceSummary?: string;
+    }
+  >();
+
+  for (const act of [...localActivityLogs].reverse()) {
+    const ts = Date.parse(act.occurredAt) || Date.now();
+    const isGuest =
+      act.appUserId.startsWith('visitor_') ||
+      act.appUserId.startsWith('viewer_') ||
+      act.eventType === 'viewer_visit' ||
+      act.eventType === 'viewer_section';
+    const existing = localViewerMap.get(act.appUserId);
+    if (!existing) {
+      const secMap = new Map<string, number>();
+      if (act.section) secMap.set(act.section, 1);
+      localViewerMap.set(act.appUserId, {
+        visitorId: act.appUserId,
+        label: isGuest ? 'زائر مشاهد #1' : act.userName,
+        viewerType: isGuest ? 'guest' : 'registered',
+        civilId: isGuest ? undefined : act.civilId,
+        firstSeenMs: ts,
+        lastSeenMs: ts,
+        totalViews: 1,
+        lastSection: act.section,
+        sections: secMap,
+        deviceSummary: act.deviceSummary,
+      });
+    } else {
+      existing.totalViews += 1;
+      if (ts >= existing.lastSeenMs) {
+        existing.lastSeenMs = ts;
+        if (act.section) existing.lastSection = act.section;
+        if (act.deviceSummary) existing.deviceSummary = act.deviceSummary;
+      }
+      if (act.section) {
+        existing.sections.set(act.section, (existing.sections.get(act.section) || 0) + 1);
+      }
+    }
+  }
+
+  let guestIdx = 0;
+  let onlineNowCount = 0;
+  let guestViewersCount = 0;
+  let guestViewsTodayCount = 0;
+  const viewers = Array.from(localViewerMap.values())
+    .sort((a, b) => b.lastSeenMs - a.lastSeenMs)
+    .map((v) => {
+      const isOnlineNow = v.lastSeenMs >= fifteenMinsAgo;
+      if (isOnlineNow) onlineNowCount += 1;
+      let label = v.label;
+      if (v.viewerType === 'guest') {
+        guestViewersCount += 1;
+        guestIdx += 1;
+        label = `زائر مشاهد #${guestIdx}`;
+        if (new Date(v.lastSeenMs).toLocaleDateString('en-CA') === todayKey) {
+          guestViewsTodayCount += 1;
+        }
+      }
+      return {
+        visitorId: v.visitorId,
+        label,
+        viewerType: v.viewerType,
+        civilId: v.civilId,
+        role: v.role,
+        firstSeenAt: new Date(v.firstSeenMs).toISOString(),
+        lastSeenAt: new Date(v.lastSeenMs).toISOString(),
+        totalViews: v.totalViews,
+        lastSection: v.lastSection,
+        visitedSections: Array.from(v.sections.entries())
+          .map(([section, count]) => ({ section, count }))
+          .sort((a, b) => b.count - a.count)
+          .slice(0, 4),
+        deviceSummary: v.deviceSummary,
+        isOnlineNow,
+      };
+    });
+
   return {
     stats,
     recentUsers,
     recentActivities: localActivityLogs,
+    viewerSummary: {
+      onlineNowCount,
+      guestViewersCount,
+      guestViewsTodayCount,
+      registeredViewersTodayCount: stats.activeTodayCount ?? 0,
+      totalPageViews: (stats.totalSectionVisits ?? 0) + (stats.totalLoginSessions ?? 0),
+    },
+    viewers,
   };
 }
 
@@ -975,9 +1206,16 @@ export async function removeCloudAchievement(achievementId: string): Promise<voi
 
 async function aiWorkspaceFetch(url: string, init: RequestInit = {}): Promise<Response> {
   const token = await getFreshBearerToken();
+  const civilCreds = token ? null : getActiveCivilSessionCredentials();
   const headers = new Headers(init.headers || {});
   if (token) {
     headers.set('Authorization', `Bearer ${token}`);
+  } else if (civilCreds?.civilId && civilCreds?.pin) {
+    headers.set('x-auth-civil-id', civilCreds.civilId);
+    headers.set('x-auth-pin', civilCreds.pin);
+    if (civilCreds.appUserId) {
+      headers.set('x-auth-app-user-id', civilCreds.appUserId);
+    }
   }
   if (init.body && !headers.has('Content-Type')) {
     headers.set('Content-Type', 'application/json');
@@ -1054,6 +1292,425 @@ export async function removeCloudSupportTicket(ticketId: string, userId?: string
   }
 }
 
+export interface SuggestionSenderSummary {
+  senderKey: string;
+  userId: string;
+  name: string;
+  department?: string;
+  workplace?: string;
+  isGuest: boolean;
+  totalCount: number;
+  suggestionsCount: number;
+  inquiriesCount: number;
+  pendingCount: number;
+  latestAt: string;
+}
+
+export async function fetchCloudSuggestions(): Promise<{
+  ok: boolean;
+  isAdminScope?: boolean;
+  tickets?: SupportTicket[];
+  sendersSummary?: SuggestionSenderSummary[];
+  error?: string;
+}> {
+  try {
+    const res = await authorizedFetch('/api/db/suggestions', { method: 'GET' });
+    if (!res) return { ok: false, error: 'يتطلب تسجيل الدخول لمزامنة السجل' };
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) return { ok: false, error: data?.error || 'تعذر تحميل الاقتراحات والاستفسارات' };
+    return {
+      ok: true,
+      isAdminScope: Boolean(data.isAdminScope),
+      tickets: Array.isArray(data.tickets) ? data.tickets : [],
+      sendersSummary: Array.isArray(data.sendersSummary) ? data.sendersSummary : undefined,
+    };
+  } catch (err: any) {
+    return { ok: false, error: err?.message || 'تعذر الاتصال بالخادم' };
+  }
+}
+
+export async function createCloudSuggestion(payload: {
+  kind: 'suggestion' | 'inquiry';
+  title: string;
+  description: string;
+  category: string;
+  priority: 'high' | 'medium' | 'low';
+  autoAiReply?: boolean;
+}): Promise<{ ok: boolean; ticket?: SupportTicket; aiError?: string; error?: string }> {
+  try {
+    const res = await authorizedFetch('/api/db/suggestions', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    });
+    if (!res) return { ok: false, error: 'يرجى تسجيل الدخول أولاً لإرسال اقتراح أو استفسار' };
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) return { ok: false, error: data?.error || 'تعذر إرسال الطلب حالياً' };
+    return { ok: true, ticket: data.ticket, aiError: data.aiError };
+  } catch (err: any) {
+    return { ok: false, error: err?.message || 'تعذر الاتصال بالخادم' };
+  }
+}
+
+export async function replyCloudSuggestion(
+  ticketId: string,
+  payload: {
+    text: string;
+    status?: 'pending_review' | 'in_progress' | 'answered' | 'resolved_by_ai' | 'closed';
+    asAdmin?: boolean;
+    autoAiReply?: boolean;
+  }
+): Promise<{ ok: boolean; ticket?: SupportTicket; aiError?: string; error?: string }> {
+  try {
+    const res = await authorizedFetch(
+      `/api/db/suggestions/${encodeURIComponent(ticketId)}/reply`,
+      {
+        method: 'POST',
+        body: JSON.stringify(payload),
+      }
+    );
+    if (!res) return { ok: false, error: 'يرجى تسجيل الدخول لإضافة رد' };
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) return { ok: false, error: data?.error || 'تعذر حفظ الرد حالياً' };
+    return { ok: true, ticket: data.ticket, aiError: data.aiError };
+  } catch (err: any) {
+    return { ok: false, error: err?.message || 'تعذر الاتصال بالخادم' };
+  }
+}
+
+export async function triggerCloudSuggestionAiReply(
+  ticketId: string
+): Promise<{ ok: boolean; ticket?: SupportTicket; error?: string }> {
+  try {
+    const res = await authorizedFetch(
+      `/api/db/suggestions/${encodeURIComponent(ticketId)}/ai-reply`,
+      {
+        method: 'POST',
+        body: JSON.stringify({}),
+      }
+    );
+    if (!res) return { ok: false, error: 'يرجى تسجيل الدخول لتوليد الرد الآلي' };
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) return { ok: false, error: data?.error || 'تعذر توليد الرد الآلي حالياً' };
+    return { ok: true, ticket: data.ticket };
+  } catch (err: any) {
+    return { ok: false, error: err?.message || 'تعذر الاتصال بالخادم' };
+  }
+}
+
+export async function createPublicSuggestion(payload: {
+  kind: 'suggestion' | 'inquiry';
+  title: string;
+  description: string;
+  category: string;
+  priority: 'high' | 'medium' | 'low';
+  senderName?: string;
+  department?: string;
+  autoAiReply?: boolean;
+}): Promise<{ ok: boolean; ticket?: SupportTicket; aiError?: string; error?: string }> {
+  try {
+    const res = await fetch('/api/public/suggestions', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) return { ok: false, error: data?.error || 'تعذر إرسال الطلب حالياً' };
+    return { ok: true, ticket: data.ticket, aiError: data.aiError };
+  } catch (err: any) {
+    return { ok: false, error: err?.message || 'تعذر الاتصال بالخادم' };
+  }
+}
+
+export async function triggerPublicSuggestionAiReply(payload: {
+  kind: 'suggestion' | 'inquiry';
+  referenceNumber: string;
+  title: string;
+  description: string;
+  category: string;
+  priority: 'high' | 'medium' | 'low';
+  userName?: string;
+  department?: string;
+  followUps?: Array<{
+    sender: 'user' | 'ai' | 'admin';
+    senderName?: string;
+    text: string;
+    timestamp: string;
+  }>;
+  isFollowUp?: boolean;
+}): Promise<{ ok: boolean; reply?: string; respondedAt?: string; error?: string }> {
+  try {
+    const res = await fetch('/api/public/suggestions/ai-reply', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok || !data?.reply) {
+      return { ok: false, error: data?.error || 'تعذر توليد الرد الآلي حالياً' };
+    }
+    return { ok: true, reply: data.reply, respondedAt: data.respondedAt };
+  } catch (err: any) {
+    return { ok: false, error: err?.message || 'تعذر الاتصال بالخادم' };
+  }
+}
+
+export async function updateCloudSuggestionStatus(
+  ticketId: string,
+  status: 'pending_review' | 'in_progress' | 'answered' | 'resolved_by_ai' | 'closed'
+): Promise<{ ok: boolean; ticket?: SupportTicket; error?: string }> {
+  try {
+    const res = await authorizedFetch(
+      `/api/db/suggestions/${encodeURIComponent(ticketId)}/status`,
+      {
+        method: 'PATCH',
+        body: JSON.stringify({ status }),
+      }
+    );
+    if (!res) return { ok: false, error: 'يرجى تسجيل الدخول أولاً' };
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) return { ok: false, error: data?.error || 'تعذر تحديث الحالة حالياً' };
+    return { ok: true, ticket: data.ticket };
+  } catch (err: any) {
+    return { ok: false, error: err?.message || 'تعذر الاتصال بالخادم' };
+  }
+}
+
+export async function deleteCloudSuggestion(
+  ticketId: string
+): Promise<{ ok: boolean; error?: string }> {
+  try {
+    const res = await authorizedFetch(`/api/db/suggestions/${encodeURIComponent(ticketId)}`, {
+      method: 'DELETE',
+    });
+    if (!res) return { ok: false, error: 'يرجى تسجيل الدخول أولاً' };
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) return { ok: false, error: data?.error || 'تعذر حذف السجل حالياً' };
+    return { ok: true };
+  } catch (err: any) {
+    return { ok: false, error: err?.message || 'تعذر الاتصال بالخادم' };
+  }
+}
+
+export async function rateCloudSuggestion(
+  ticketId: string,
+  payload: { rating?: number; helpful?: 'helpful' | 'needs_followup' }
+): Promise<{ ok: boolean; ticket?: SupportTicket; error?: string }> {
+  try {
+    const res = await authorizedFetch(
+      `/api/db/suggestions/${encodeURIComponent(ticketId)}/rate`,
+      {
+        method: 'POST',
+        body: JSON.stringify(payload),
+      }
+    );
+    if (!res) return { ok: false, error: 'يرجى تسجيل الدخول لحفظ التقييم' };
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) return { ok: false, error: data?.error || 'تعذر حفظ التقييم حالياً' };
+    return { ok: true, ticket: data.ticket };
+  } catch (err: any) {
+    return { ok: false, error: err?.message || 'تعذر الاتصال بالخادم' };
+  }
+}
+
+export interface PublicFaqStatsResponse {
+  ok: boolean;
+  categoryCounts?: Record<string, number>;
+  totalRated?: number;
+  averageRating?: number;
+}
+
+export async function fetchPublicSuggestionsFaqStats(): Promise<PublicFaqStatsResponse> {
+  try {
+    const res = await fetch('/api/public/suggestions/faq');
+    if (!res.ok) return { ok: false };
+    const data = await res.json().catch(() => ({}));
+    return {
+      ok: true,
+      categoryCounts: data.categoryCounts || {},
+      totalRated: Number(data.totalRated || 0),
+      averageRating: Number(data.averageRating || 0),
+    };
+  } catch {
+    return { ok: false };
+  }
+}
+
+export async function fetchCloudPersonalDocuments(): Promise<{
+  ok: boolean;
+  documents?: PersonalDocument[];
+  error?: string;
+}> {
+  try {
+    const res = await authorizedFetch('/api/db/documents', { method: 'GET' });
+    if (!res) return { ok: false, error: 'يتطلب تسجيل الدخول لمزامنة الأرشيف السحابي' };
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) return { ok: false, error: data?.error || 'تعذر تحميل الأرشيف حالياً' };
+    return { ok: true, documents: Array.isArray(data.documents) ? data.documents : [] };
+  } catch (err: any) {
+    return { ok: false, error: err?.message || 'تعذر الاتصال بالخادم' };
+  }
+}
+
+export async function uploadCloudPersonalDocument(payload: {
+  title: string;
+  category: PersonalDocumentCategory;
+  year: number;
+  docDate: string;
+  issuer?: string;
+  notes?: string;
+  fileName: string;
+  mimeType: string;
+  fileDataUrl: string;
+}): Promise<{ ok: boolean; document?: PersonalDocument; error?: string }> {
+  try {
+    const res = await authorizedFetch('/api/db/documents', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    });
+    if (!res) return { ok: false, error: 'يرجى تسجيل الدخول لحفظ المستند في الأرشيف السحابي' };
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) return { ok: false, error: data?.error || 'تعذر حفظ المستند حالياً' };
+    return { ok: true, document: data.document };
+  } catch (err: any) {
+    return { ok: false, error: err?.message || 'تعذر الاتصال بالخادم' };
+  }
+}
+
+export async function deleteCloudPersonalDocument(
+  docId: string
+): Promise<{ ok: boolean; error?: string }> {
+  try {
+    const res = await authorizedFetch(`/api/db/documents/${encodeURIComponent(docId)}`, {
+      method: 'DELETE',
+    });
+    if (!res) return { ok: false, error: 'يرجى تسجيل الدخول أولاً' };
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) return { ok: false, error: data?.error || 'تعذر حذف المستند حالياً' };
+    return { ok: true };
+  } catch (err: any) {
+    return { ok: false, error: err?.message || 'تعذر الاتصال بالخادم' };
+  }
+}
+
+// =========================================================================
+// Cloud SQL Circulars, Schools Directory & Mutual Notifications Sync
+// =========================================================================
+
+export async function fetchCloudCirculars(): Promise<Circular[] | null> {
+  try {
+    const res = await fetch('/api/db/circulars');
+    if (!res.ok) return null;
+    const data = await res.json();
+    return Array.isArray(data.circulars) ? data.circulars : [];
+  } catch {
+    return null;
+  }
+}
+
+export async function pushCloudCircular(circular: Circular, broadcast = true): Promise<void> {
+  try {
+    await authorizedFetch('/api/db/circulars', {
+      method: 'POST',
+      body: JSON.stringify({ circular, broadcast }),
+    });
+  } catch {
+    // Silent background sync fallback
+  }
+}
+
+export async function removeCloudCircular(circularId: string): Promise<void> {
+  try {
+    await authorizedFetch(`/api/db/circulars/${encodeURIComponent(circularId)}`, {
+      method: 'DELETE',
+    });
+  } catch {
+    // Silent background sync fallback
+  }
+}
+
+export async function clearAllCloudCirculars(): Promise<void> {
+  try {
+    await authorizedFetch('/api/db/circulars', { method: 'DELETE' });
+  } catch {
+    // Silent background sync fallback
+  }
+}
+
+export async function fetchCloudSchools(): Promise<SchoolItem[] | null> {
+  try {
+    const res = (await authorizedFetch('/api/db/schools')) || (await fetch('/api/db/schools'));
+    if (!res.ok) return null;
+    const data = await res.json();
+    return Array.isArray(data.schools) ? data.schools : [];
+  } catch {
+    return null;
+  }
+}
+
+export async function pushCloudSchool(school: SchoolItem): Promise<void> {
+  try {
+    await authorizedFetch('/api/db/schools', {
+      method: 'POST',
+      body: JSON.stringify({ school }),
+    });
+  } catch {
+    // Silent background sync fallback
+  }
+}
+
+export async function removeCloudSchool(schoolId: string): Promise<void> {
+  try {
+    await authorizedFetch(`/api/db/schools/${encodeURIComponent(schoolId)}`, {
+      method: 'DELETE',
+    });
+  } catch {
+    // Silent background sync fallback
+  }
+}
+
+export async function fetchCloudNotifications(): Promise<AppNotification[] | null> {
+  try {
+    const res = await authorizedFetch('/api/db/notifications');
+    if (!res || !res.ok) return null;
+    const data = await res.json();
+    return Array.isArray(data.notifications) ? data.notifications : [];
+  } catch {
+    return null;
+  }
+}
+
+export async function markCloudNotificationRead(notificationId: string): Promise<void> {
+  try {
+    await authorizedFetch(`/api/db/notifications/${encodeURIComponent(notificationId)}/read`, {
+      method: 'POST',
+      body: JSON.stringify({}),
+    });
+  } catch {
+    // Silent background sync fallback
+  }
+}
+
+export async function markAllCloudNotificationsRead(): Promise<void> {
+  try {
+    await authorizedFetch('/api/db/notifications/read-all', {
+      method: 'POST',
+      body: JSON.stringify({}),
+    });
+  } catch {
+    // Silent background sync fallback
+  }
+}
+
+export async function removeCloudNotification(notificationId: string): Promise<void> {
+  try {
+    await authorizedFetch(`/api/db/notifications/${encodeURIComponent(notificationId)}`, {
+      method: 'DELETE',
+    });
+  } catch {
+    // Silent background sync fallback
+  }
+}
+
 export interface WhatsAppOtpRequestResponse {
   ok: boolean;
   error?: string;
@@ -1097,12 +1754,11 @@ export interface CivilIdRecoveryLookupResponse {
 
 export async function checkCivilIdRecoveryAccount(payload: {
   civilId: string;
-  localUserHint?: UserProfile;
 }): Promise<CivilIdRecoveryLookupResponse> {
   const res = await fetch('/api/auth/recovery/check-civil', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify(payload),
+    body: JSON.stringify({ civilId: payload.civilId }),
   });
   const data = await res.json();
   if (!res.ok) {
@@ -1118,12 +1774,18 @@ export async function requestWhatsAppOtpChallenge(payload: {
   recoveryTicketToken?: string;
   channel: 'whatsapp' | 'phone' | 'email';
   purpose: 'forgot_pin' | 'login_2fa';
-  localUserHint?: UserProfile;
 }): Promise<WhatsAppOtpRequestResponse> {
   const res = await fetch('/api/auth/whatsapp-otp/request', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify(payload),
+    body: JSON.stringify({
+      civilId: payload.civilId,
+      email: payload.email,
+      whatsappPhone: payload.whatsappPhone,
+      recoveryTicketToken: payload.recoveryTicketToken,
+      channel: payload.channel,
+      purpose: payload.purpose,
+    }),
   });
   const data = await res.json();
   if (!res.ok) {
@@ -1152,6 +1814,9 @@ export async function verifyWhatsAppOtpChallenge(payload: {
   if (!res.ok) {
     throw new Error(data?.error || 'رمز التحقق المدخل غير صحيح.');
   }
+  if (typeof data?.sessionToken === 'string' && data.sessionToken) {
+    setActiveAppSessionToken(data.sessionToken);
+  }
   return data;
 }
 
@@ -1172,6 +1837,9 @@ export async function resetPinWithWhatsAppToken(payload: {
   if (!res.ok || !data?.user) {
     throw new Error(data?.error || 'تعذر حفظ الرقم السري الجديد في قاعدة البيانات.');
   }
+  if (typeof data?.sessionToken === 'string' && data.sessionToken) {
+    setActiveAppSessionToken(data.sessionToken);
+  }
   return data;
 }
 
@@ -1186,6 +1854,8 @@ async function backupApiFetch(url: string, body: Record<string, unknown>): Promi
   const headers: Record<string, string> = { 'Content-Type': 'application/json' };
   if (token) {
     headers.Authorization = `Bearer ${token}`;
+  } else if (inMemoryAppSessionToken) {
+    headers['x-app-session-token'] = inMemoryAppSessionToken;
   }
   return fetch(url, {
     method: 'POST',

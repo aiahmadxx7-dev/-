@@ -3,14 +3,13 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import React, { useState, useEffect, useRef, useCallback } from 'react';
+import React, { useState, useEffect, useRef, useCallback, useMemo } from 'react';
 import {
   UserProfile,
   Task,
   TeacherTask,
   PresenceAttendanceRecord,
   SupportTicket,
-  IssueCategory,
   AiChatSession,
   AiChatMessage,
   AiExecutedAction,
@@ -23,9 +22,6 @@ import {
   hydrateAiSessionsList,
   createInitialWelcomeMessage,
   getSupportTickets,
-  addSupportTicket,
-  deleteSupportTicket,
-  addTicketFollowUp,
   hydrateSupportTicketsList,
   upsertTaskFromServer,
   upsertTeacherTaskFromServer,
@@ -37,7 +33,6 @@ import {
   CSC_LAW_CATEGORIES,
   KUWAIT_CSC_LAWS,
   searchKuwaitCscLaws,
-  formatCscLawCitationReply,
   type CscLawCategoryId,
 } from '../utils/kuwaitCscLaws.ts';
 import {
@@ -50,9 +45,7 @@ import {
   Plus,
   Trash2,
   Search,
-  MessageSquare,
   FileText,
-  FolderArchive,
   Scale,
   Mic,
   MicOff,
@@ -71,11 +64,18 @@ import {
   Pause,
   Play,
   Square,
+  Paperclip,
+  Image as ImageIcon,
+  FileUp,
+  RotateCcw,
+  CalendarClock,
+  BookOpen,
+  SlidersHorizontal,
 } from 'lucide-react';
 
 const ARABIC_TTS_VOICE_OPTIONS = [
-  { id: 'Kore', label: 'صوت رسمي متزن (الافتراضي)' },
-  { id: 'Zephyr', label: 'صوت عربي هادئ وواضح' },
+  { id: 'Kore', label: 'صوت رسمي متزن' },
+  { id: 'Zephyr', label: 'صوت عربي هادئ' },
   { id: 'Charon', label: 'صوت إداري رصين' },
   { id: 'Puck', label: 'صوت نشيط وسريع' },
   { id: 'Fenrir', label: 'صوت جهوري عميق' },
@@ -90,8 +90,30 @@ const ARABIC_SPEECH_RATE_OPTIONS = [
 
 const TTS_VOICE_STORAGE_KEY = 'injaz_ai_tts_voice_v1';
 const TTS_RATE_STORAGE_KEY = 'injaz_ai_tts_rate_v1';
+const MAX_ATTACHMENT_BYTES = 10 * 1024 * 1024;
+const ALLOWED_ATTACHMENT_MIMES = new Set([
+  'image/jpeg',
+  'image/png',
+  'image/webp',
+  'application/pdf',
+]);
+
 const ARABIC_TEST_SAMPLE_TEXT =
-  'مرحباً بك في منظومة إنجاز، تم ضبط القراءة الصوتية والردود باللغة العربية الفصحى بوضوح تام، وموعد الدوام اليوم الساعة السابعة والنصف صباحاً.';
+  'مرحباً بك في منظومة إنجاز، تم ضبط القراءة الصوتية والردود باللغة العربية الفصحى بوضوح تام.';
+
+interface PendingAttachment {
+  fileName: string;
+  mimeType: string;
+  sizeBytes: number;
+  dataBase64: string;
+  previewUrl?: string;
+}
+
+interface PrintableMemoState {
+  subject: string;
+  body: string;
+  createdAtLabel: string;
+}
 
 interface AiAssistantViewProps {
   activeUser: UserProfile;
@@ -107,7 +129,22 @@ interface AiAssistantViewProps {
   onDataMutated: () => void;
 }
 
-type WorkspaceSection = 'chat' | 'laws' | 'new_ticket' | 'archive';
+function formatBytesArabic(bytes?: number): string {
+  if (!bytes || bytes <= 0) return '';
+  if (bytes < 1024) return `${bytes} B`;
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+}
+
+function extractMemoSubject(text: string): string {
+  const lines = text.split('\n').map((l) => l.trim()).filter(Boolean);
+  const subjectLine = lines.find((l) => l.startsWith('الموضوع:') || l.startsWith('الموضوع :'));
+  if (subjectLine) {
+    return subjectLine.replace(/^الموضوع\s*[:：]\s*/, '').trim().slice(0, 140) || 'مذكرة إدارية رسمية';
+  }
+  const firstClean = (lines[0] || 'مذكرة إدارية رسمية').replace(/^[•\-*#]+\s*/, '');
+  return firstClean.slice(0, 110);
+}
 
 export const AiAssistantView: React.FC<AiAssistantViewProps> = ({
   activeUser,
@@ -118,32 +155,36 @@ export const AiAssistantView: React.FC<AiAssistantViewProps> = ({
   onNavigateTab,
   onDataMutated,
 }) => {
-  const [section, setSection] = useState<WorkspaceSection>('chat');
-  const [lawSearch, setLawSearch] = useState('');
-  const [lawCategoryFilter, setLawCategoryFilter] = useState<CscLawCategoryId | 'all'>('all');
-
   // Cloud-synced sessions state
   const [sessions, setSessions] = useState<AiChatSession[]>([]);
   const [activeSessionId, setActiveSessionId] = useState<string>('');
   const [sessionSearch, setSessionSearch] = useState('');
-  const [showMobileSessions, setShowMobileSessions] = useState(false);
 
-  // Cloud-synced tickets state
-  const [tickets, setTickets] = useState<SupportTicket[]>([]);
-  const [selectedTicket, setSelectedTicket] = useState<SupportTicket | null>(null);
-  const [ticketSearch, setTicketSearch] = useState('');
-  const [ticketCategoryFilter, setTicketCategoryFilter] = useState<string>('all');
-  const [printPreviewTicket, setPrintPreviewTicket] = useState<SupportTicket | null>(null);
+  // On-demand calm overlays (zero permanent sidebars)
+  const [showHistoryDrawer, setShowHistoryDrawer] = useState(false);
+  const [showLawsModal, setShowLawsModal] = useState(false);
+  const [showVoicePopover, setShowVoicePopover] = useState(false);
+  const [printableMemo, setPrintableMemo] = useState<PrintableMemoState | null>(null);
+
+  // Laws modal search state
+  const [lawSearch, setLawSearch] = useState('');
+  const [lawCategoryFilter, setLawCategoryFilter] = useState<CscLawCategoryId | 'all'>('all');
 
   // Sync & feedback states
   const [isSyncingCloud, setIsSyncingCloud] = useState(false);
   const [lastSyncedAt, setLastSyncedAt] = useState<string | null>(null);
   const [inlineNotice, setInlineNotice] = useState<string | null>(null);
 
-  // Chat composer & speech states
+  // Chat composer, attachment & speech states
   const [chatInput, setChatInput] = useState('');
+  const [pendingAttachment, setPendingAttachment] = useState<PendingAttachment | null>(null);
+  const [isDraggingFile, setIsDraggingFile] = useState(false);
   const [isSendingChat, setIsSendingChat] = useState(false);
+  const [sendingStatusLabel, setSendingStatusLabel] = useState('جاري إعداد الإجابة المختصرة...');
   const [isListening, setIsListening] = useState(false);
+  const [copiedId, setCopiedId] = useState<string | null>(null);
+
+  // Arabic TTS state
   const [playingAudioId, setPlayingAudioId] = useState<string | null>(null);
   const [audioPlaybackState, setAudioPlaybackState] = useState<
     'idle' | 'loading' | 'playing' | 'paused'
@@ -154,9 +195,7 @@ export const AiAssistantView: React.FC<AiAssistantViewProps> = ({
   const [selectedTtsVoice, setSelectedTtsVoice] = useState<string>(() => {
     try {
       const saved = localStorage.getItem(TTS_VOICE_STORAGE_KEY);
-      if (saved && ARABIC_TTS_VOICE_OPTIONS.some((v) => v.id === saved)) {
-        return saved;
-      }
+      if (saved && ARABIC_TTS_VOICE_OPTIONS.some((v) => v.id === saved)) return saved;
     } catch {
       // Ignore storage read errors
     }
@@ -165,19 +204,17 @@ export const AiAssistantView: React.FC<AiAssistantViewProps> = ({
   const [speechRate, setSpeechRate] = useState<number>(() => {
     try {
       const saved = Number(localStorage.getItem(TTS_RATE_STORAGE_KEY));
-      if (ARABIC_SPEECH_RATE_OPTIONS.some((r) => r.value === saved)) {
-        return saved;
-      }
+      if (ARABIC_SPEECH_RATE_OPTIONS.some((r) => r.value === saved)) return saved;
     } catch {
       // Ignore storage read errors
     }
     return 1.0;
   });
-  const [copiedId, setCopiedId] = useState<string | null>(null);
   const [availableVoices, setAvailableVoices] = useState<SpeechSynthesisVoice[]>([]);
-  const [aiServiceNotice, setAiServiceNotice] = useState<string | null>(null);
 
   const chatScrollRef = useRef<HTMLDivElement | null>(null);
+  const textareaRef = useRef<HTMLTextAreaElement | null>(null);
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
   const recognitionRef = useRef<any>(null);
   const speechQueueCancelledRef = useRef<boolean>(false);
   const audioElementRef = useRef<HTMLAudioElement | null>(null);
@@ -188,45 +225,26 @@ export const AiAssistantView: React.FC<AiAssistantViewProps> = ({
   speechRateRef.current = speechRate;
   const playbackRequestIdRef = useRef<number>(0);
 
-  // New Ticket Form states
-  const [ticketTitle, setTicketTitle] = useState('');
-  const [ticketDescription, setTicketDescription] = useState('');
-  const [ticketCategory, setTicketCategory] = useState<IssueCategory>('دوام وبصمة والدوام المرن');
-  const [ticketPriority, setTicketPriority] = useState<'high' | 'medium' | 'low'>('medium');
-  const [ticketWorkplace, setTicketWorkplace] = useState(
-    activeUser.workplace || activeUser.department || 'العاصمة'
-  );
-  const [isSubmittingTicket, setIsSubmittingTicket] = useState(false);
-  const [ticketFormError, setTicketFormError] = useState<string | null>(null);
-
-  // Ticket Follow-up state
-  const [followUpInput, setFollowUpInput] = useState('');
-  const [isSendingFollowUp, setIsSendingFollowUp] = useState(false);
-
   const showTransientNotice = useCallback((msg: string) => {
     setInlineNotice(msg);
-    setTimeout(() => {
+    window.setTimeout(() => {
       setInlineNotice((prev) => (prev === msg ? null : prev));
-    }, 3500);
+    }, 3600);
   }, []);
 
-  const buildFreshSession = useCallback(
-    (user: UserProfile): AiChatSession => {
-      const nowIso = new Date().toISOString();
-      return {
-        id: `sess_${user.id}_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
-        userId: user.id,
-        civilId: user.civilId,
-        title: 'محادثة تنفيذية جديدة',
-        messages: [createInitialWelcomeMessage(user)],
-        createdAt: nowIso,
-        updatedAt: nowIso,
-      };
-    },
-    []
-  );
+  const buildFreshSession = useCallback((user: UserProfile): AiChatSession => {
+    const nowIso = new Date().toISOString();
+    return {
+      id: `sess_${user.id}_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+      userId: user.id,
+      civilId: user.civilId,
+      title: 'محادثة تنفيذية جديدة',
+      messages: [createInitialWelcomeMessage(user)],
+      createdAt: nowIso,
+      updatedAt: nowIso,
+    };
+  }, []);
 
-  // Load local + synchronize with Cloud SQL
   const syncWithCloud = useCallback(
     async (showFeedback = false) => {
       setIsSyncingCloud(true);
@@ -248,7 +266,7 @@ export const AiAssistantView: React.FC<AiAssistantViewProps> = ({
             new Date().toLocaleTimeString('ar-KW', { hour: '2-digit', minute: '2-digit' })
           );
           if (showFeedback) {
-            showTransientNotice('تمت مزامنة المحادثات والتذاكر مع قاعدة البيانات السحابية بنجاح');
+            showTransientNotice('تمت مزامنة المحادثات مع السحابة بنجاح');
           }
         }
 
@@ -262,16 +280,6 @@ export const AiAssistantView: React.FC<AiAssistantViewProps> = ({
         setActiveSessionId((prev) =>
           prev && refreshedSessions.some((s) => s.id === prev) ? prev : refreshedSessions[0].id
         );
-
-        const refreshedTickets = getSupportTickets(activeUser.id);
-        setTickets(refreshedTickets);
-        setSelectedTicket((prev) => {
-          if (prev) {
-            const updatedMatch = refreshedTickets.find((t) => t.id === prev.id);
-            if (updatedMatch) return updatedMatch;
-          }
-          return refreshedTickets[0] || null;
-        });
       } finally {
         setIsSyncingCloud(false);
       }
@@ -280,7 +288,6 @@ export const AiAssistantView: React.FC<AiAssistantViewProps> = ({
   );
 
   useEffect(() => {
-    setTicketWorkplace(activeUser.workplace || activeUser.department || 'العاصمة');
     let initialSessions = getAiChatSessions(activeUser.id);
     if (initialSessions.length === 0) {
       const fresh = upsertAiChatSession(buildFreshSession(activeUser), false);
@@ -288,25 +295,32 @@ export const AiAssistantView: React.FC<AiAssistantViewProps> = ({
     }
     setSessions(initialSessions);
     setActiveSessionId(initialSessions[0].id);
-
-    const initialTickets = getSupportTickets(activeUser.id);
-    setTickets(initialTickets);
-    setSelectedTicket(initialTickets[0] || null);
-
     void syncWithCloud(false);
-  }, [activeUser.id, activeUser.workplace, activeUser.department, buildFreshSession, syncWithCloud]);
+  }, [activeUser.id, buildFreshSession, syncWithCloud]);
 
   const activeSession =
     sessions.find((s) => s.id === activeSessionId) || sessions[0] || null;
 
-  // Auto-scroll conversation on new message
+  const hasUserMessages = useMemo(
+    () => Boolean(activeSession?.messages.some((m) => m.role === 'user')),
+    [activeSession]
+  );
+
   useEffect(() => {
-    if (section === 'chat' && chatScrollRef.current) {
+    if (chatScrollRef.current) {
       chatScrollRef.current.scrollTop = chatScrollRef.current.scrollHeight;
     }
-  }, [activeSession?.messages.length, isSendingChat, section]);
+  }, [activeSession?.messages.length, isSendingChat]);
 
-  // Load browser speech synthesis voices for Arabic voice matching and clean up on unmount
+  // Auto-resize textarea smoothly
+  useEffect(() => {
+    const el = textareaRef.current;
+    if (!el) return;
+    el.style.height = 'auto';
+    el.style.height = `${Math.min(el.scrollHeight, 132)}px`;
+  }, [chatInput]);
+
+  // Load browser voices & cleanup audio/speech on unmount
   useEffect(() => {
     if (typeof window === 'undefined') return;
     const hasSpeechSynthesis = 'speechSynthesis' in window;
@@ -314,9 +328,7 @@ export const AiAssistantView: React.FC<AiAssistantViewProps> = ({
       if (!hasSpeechSynthesis) return;
       try {
         const list = window.speechSynthesis.getVoices();
-        if (Array.isArray(list) && list.length > 0) {
-          setAvailableVoices(list);
-        }
+        if (Array.isArray(list) && list.length > 0) setAvailableVoices(list);
       } catch {
         // Ignore browser voice enumeration errors
       }
@@ -348,8 +360,9 @@ export const AiAssistantView: React.FC<AiAssistantViewProps> = ({
     const nextList = getAiChatSessions(activeUser.id);
     setSessions(nextList);
     setActiveSessionId(fresh.id);
-    setShowMobileSessions(false);
-    setSection('chat');
+    setPendingAttachment(null);
+    setShowHistoryDrawer(false);
+    textareaRef.current?.focus();
   };
 
   const handleDeleteSession = (sessionId: string) => {
@@ -363,15 +376,16 @@ export const AiAssistantView: React.FC<AiAssistantViewProps> = ({
     if (activeSessionId === sessionId) {
       setActiveSessionId(remaining[0].id);
     }
-    showTransientNotice('تم حذف الجلسة ومزامنة التحديث سحابياً');
+    showTransientNotice('تم حذف المحادثة بنجاح');
   };
 
   const handleCopyText = (text: string, id: string) => {
-    navigator.clipboard.writeText(text);
+    void navigator.clipboard.writeText(text);
     setCopiedId(id);
-    setTimeout(() => setCopiedId(null), 2200);
+    window.setTimeout(() => setCopiedId((prev) => (prev === id ? null : prev)), 2200);
   };
 
+  // Speech helpers
   const selectBestArabicVoice = useCallback(
     (voices: SpeechSynthesisVoice[]): SpeechSynthesisVoice | null => {
       if (!voices.length) return null;
@@ -380,18 +394,19 @@ export const AiAssistantView: React.FC<AiAssistantViewProps> = ({
         const match = voices.find((v) => v.lang.toLowerCase() === langCode);
         if (match) return match;
       }
-      const anyArabicLang = voices.find((v) => v.lang.toLowerCase().startsWith('ar'));
-      if (anyArabicLang) return anyArabicLang;
-      const anyArabicName = voices.find((v) => /arabic|عربي|العربية/i.test(v.name));
-      return anyArabicName || null;
+      return (
+        voices.find((v) => v.lang.toLowerCase().startsWith('ar')) ||
+        voices.find((v) => /arabic|عربي|العربية/i.test(v.name)) ||
+        null
+      );
     },
     []
   );
 
   const prepareArabicSpeechChunks = useCallback((rawText: string): string[] => {
-    const verbalizedArabic = verbalizeArabicForSpeech(rawText);
-    if (!verbalizedArabic) return [];
-    return splitArabicSpeechChunks(verbalizedArabic, 170);
+    const verbalized = verbalizeArabicForSpeech(rawText);
+    if (!verbalized) return [];
+    return splitArabicSpeechChunks(verbalized, 170);
   }, []);
 
   const handleStopSpeech = useCallback(() => {
@@ -419,13 +434,7 @@ export const AiAssistantView: React.FC<AiAssistantViewProps> = ({
 
   const speakBrowserChunksFrom = useCallback(
     (id: string, chunks: string[], startIndex: number, requestId: number) => {
-      if (typeof window === 'undefined' || !('speechSynthesis' in window)) {
-        handleStopSpeech();
-        showTransientNotice('القراءة الصوتية غير مدعومة في هذا المتصفح حالياً');
-        return;
-      }
-
-      if (chunks.length === 0) {
+      if (typeof window === 'undefined' || !('speechSynthesis' in window) || chunks.length === 0) {
         handleStopSpeech();
         return;
       }
@@ -433,13 +442,9 @@ export const AiAssistantView: React.FC<AiAssistantViewProps> = ({
       const voices =
         availableVoices.length > 0 ? availableVoices : window.speechSynthesis.getVoices();
       const arabicVoice = selectBestArabicVoice(voices);
-
-      // Strict Arabic-only guard: never allow an English OS voice to read or skip Arabic text
       if (!arabicVoice) {
         handleStopSpeech();
-        showTransientNotice(
-          'لم يُعثر على صوت عربي محلي في جهازك حالياً؛ تأكد من اتصال الإنترنت لتشغيل الصوت العربي السحابي مباشرة.'
-        );
+        showTransientNotice('لم يُعثر على صوت عربي محلي في المتصفح حالياً.');
         return;
       }
 
@@ -466,10 +471,8 @@ export const AiAssistantView: React.FC<AiAssistantViewProps> = ({
 
         speechChunkIndexRef.current = index;
         const utterance = new SpeechSynthesisUtterance(chunks[index]);
-        utterance.lang = arabicVoice?.lang || 'ar-SA';
-        if (arabicVoice) {
-          utterance.voice = arabicVoice;
-        }
+        utterance.lang = arabicVoice.lang || 'ar-SA';
+        utterance.voice = arabicVoice;
         utterance.rate = speechRateRef.current;
         utterance.pitch = 1.0;
 
@@ -480,9 +483,7 @@ export const AiAssistantView: React.FC<AiAssistantViewProps> = ({
         };
 
         utterance.onerror = (evt: SpeechSynthesisErrorEvent) => {
-          if (evt?.error === 'interrupted' || evt?.error === 'canceled') {
-            return;
-          }
+          if (evt?.error === 'interrupted' || evt?.error === 'canceled') return;
           if (playbackRequestIdRef.current === requestId) {
             speechQueueCancelledRef.current = true;
             setPlayingAudioId(null);
@@ -613,7 +614,6 @@ export const AiAssistantView: React.FC<AiAssistantViewProps> = ({
       } catch {
         // Ignore storage write errors
       }
-
       if (audioSourceMode === 'server_ai' && audioElementRef.current) {
         audioElementRef.current.playbackRate = nextRate;
       } else if (
@@ -641,7 +641,6 @@ export const AiAssistantView: React.FC<AiAssistantViewProps> = ({
     }
 
     handleStopSpeech();
-
     const chunks = prepareArabicSpeechChunks(text);
     if (chunks.length === 0) {
       showTransientNotice('لا يوجد نص عربي صالح للاستماع حالياً');
@@ -660,12 +659,7 @@ export const AiAssistantView: React.FC<AiAssistantViewProps> = ({
     const cacheKey = `${id}::${selectedTtsVoice}::${chunks.join(' ').slice(0, 80)}`;
     const cachedAudio = ttsAudioCacheRef.current.get(cacheKey);
     if (cachedAudio) {
-      const played = await playServerWavBase64(
-        id,
-        cachedAudio.base64,
-        cachedAudio.mimeType,
-        requestId
-      );
+      const played = await playServerWavBase64(id, cachedAudio.base64, cachedAudio.mimeType, requestId);
       if (played || playbackRequestIdRef.current !== requestId) return;
       speakBrowserChunksFrom(id, chunks, 0, requestId);
       return;
@@ -675,16 +669,10 @@ export const AiAssistantView: React.FC<AiAssistantViewProps> = ({
       const response = await fetch('/api/ai/tts', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          text: chunks.join(' '),
-          voiceName: selectedTtsVoice,
-        }),
+        body: JSON.stringify({ text: chunks.join(' '), voiceName: selectedTtsVoice }),
       });
 
-      if (playbackRequestIdRef.current !== requestId || speechQueueCancelledRef.current) {
-        return;
-      }
-
+      if (playbackRequestIdRef.current !== requestId || speechQueueCancelledRef.current) return;
       const data = await response.json().catch(() => null);
 
       if (response.ok && data?.success && !data.fallbackToBrowser && data.audioBase64) {
@@ -695,15 +683,9 @@ export const AiAssistantView: React.FC<AiAssistantViewProps> = ({
         if (played || playbackRequestIdRef.current !== requestId) return;
       }
 
-      if (data?.aiServiceNotice) {
-        setAiServiceNotice(String(data.aiServiceNotice));
-      }
-
       speakBrowserChunksFrom(id, chunks, 0, requestId);
     } catch {
-      if (playbackRequestIdRef.current !== requestId || speechQueueCancelledRef.current) {
-        return;
-      }
+      if (playbackRequestIdRef.current !== requestId || speechQueueCancelledRef.current) return;
       speakBrowserChunksFrom(id, chunks, 0, requestId);
     }
   };
@@ -712,7 +694,7 @@ export const AiAssistantView: React.FC<AiAssistantViewProps> = ({
     const SpeechRecognition =
       (window as any).SpeechRecognition || (window as any).webkitSpeechRecognition;
     if (!SpeechRecognition) {
-      showTransientNotice('الإملاء الصوتي غير متاح في هذا المتصفح، يرجى الكتابة النصية');
+      showTransientNotice('الإملاء الصوتي غير متاح في هذا المتصفح، يرجى الكتابة النصية.');
       return;
     }
     if (isListening) {
@@ -750,45 +732,80 @@ export const AiAssistantView: React.FC<AiAssistantViewProps> = ({
     startWithLang('ar-KW', true);
   };
 
-  // Apply executed server actions to local state immediately and refresh parent app state
+  // File attachment loader (JPG / PNG / WebP / PDF)
+  const loadAttachmentFile = useCallback(
+    (file: File | null | undefined) => {
+      if (!file) return;
+      if (!ALLOWED_ATTACHMENT_MIMES.has(file.type)) {
+        showTransientNotice('يُسمح فقط بإرفاق الصور (JPG, PNG, WebP) أو ملفات PDF.');
+        return;
+      }
+      if (file.size > MAX_ATTACHMENT_BYTES) {
+        showTransientNotice('الحد الأقصى لحجم الملف المرفق هو 10 ميجابايت.');
+        return;
+      }
+
+      const reader = new FileReader();
+      reader.onload = () => {
+        const resultStr = typeof reader.result === 'string' ? reader.result : '';
+        const commaIdx = resultStr.indexOf(',');
+        const dataBase64 = commaIdx >= 0 ? resultStr.slice(commaIdx + 1) : resultStr;
+        if (!dataBase64) {
+          showTransientNotice('تعذر قراءة الملف المرفق، يرجى المحاولة بملف آخر.');
+          return;
+        }
+        setPendingAttachment({
+          fileName: file.name,
+          mimeType: file.type,
+          sizeBytes: file.size,
+          dataBase64,
+          previewUrl: file.type.startsWith('image/') ? resultStr : undefined,
+        });
+        textareaRef.current?.focus();
+      };
+      reader.onerror = () => {
+        showTransientNotice('تعذر قراءة الملف المرفق حالياً.');
+      };
+      reader.readAsDataURL(file);
+    },
+    [showTransientNotice]
+  );
+
+  const handleFileInputChange = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    loadAttachmentFile(file);
+    e.target.value = '';
+  };
+
   const applyExecutedActionsLocally = (actions: AiExecutedAction[]) => {
     if (!Array.isArray(actions) || actions.length === 0) return;
-    let mutatedTicket: SupportTicket | null = null;
-
     for (const act of actions) {
-      if (act.task) {
-        upsertTaskFromServer(act.task);
-      }
-      if (act.teacherTask) {
-        upsertTeacherTaskFromServer(act.teacherTask);
-      }
-      if (act.presenceRecord) {
-        upsertPresenceRecordFromServer(act.presenceRecord);
-      }
-      if (act.supportTicket) {
-        mutatedTicket = upsertSupportTicketFromServer(act.supportTicket);
-      }
+      if (act.task) upsertTaskFromServer(act.task);
+      if (act.teacherTask) upsertTeacherTaskFromServer(act.teacherTask);
+      if (act.presenceRecord) upsertPresenceRecordFromServer(act.presenceRecord);
+      if (act.supportTicket) upsertSupportTicketFromServer(act.supportTicket as SupportTicket);
     }
-
-    if (mutatedTicket) {
-      const updatedTickets = getSupportTickets(activeUser.id);
-      setTickets(updatedTickets);
-      setSelectedTicket(mutatedTicket);
-    }
-
     onDataMutated();
   };
 
   const handleSendMessage = async (presetPrompt?: string) => {
-    const textToSend = (presetPrompt ?? chatInput).trim();
-    if (!textToSend || isSendingChat || !activeSession) return;
+    const attachmentToSend = presetPrompt ? null : pendingAttachment;
+    const rawText = (presetPrompt ?? chatInput).trim();
+    if ((!rawText && !attachmentToSend) || isSendingChat || !activeSession) return;
 
     if (isListening) {
       recognitionRef.current?.stop();
       setIsListening(false);
     }
 
+    const displayUserText =
+      rawText || `تحليل المستند المرفق: ${attachmentToSend?.fileName || 'مستند'}`;
+
     setChatInput('');
+    if (!presetPrompt) setPendingAttachment(null);
+    setSendingStatusLabel(
+      attachmentToSend ? 'جاري قراءة وتحليل المستند المرفق...' : 'جاري إعداد الإجابة المختصرة...'
+    );
     setIsSendingChat(true);
 
     const nowTimeLabel = new Date().toLocaleTimeString('ar-KW', {
@@ -799,14 +816,23 @@ export const AiAssistantView: React.FC<AiAssistantViewProps> = ({
     const userMsg: AiChatMessage = {
       id: `usr_${Date.now()}`,
       role: 'user',
-      text: textToSend,
+      text: displayUserText,
       timestamp: nowTimeLabel,
+      ...(attachmentToSend
+        ? {
+            attachmentMeta: {
+              fileName: attachmentToSend.fileName,
+              mimeType: attachmentToSend.mimeType,
+              sizeBytes: attachmentToSend.sizeBytes,
+            },
+          }
+        : {}),
     };
 
     const isDefaultTitle =
       activeSession.title === 'محادثة تنفيذية جديدة' || activeSession.messages.length <= 1;
     const computedTitle = isDefaultTitle
-      ? textToSend.slice(0, 48) + (textToSend.length > 48 ? '…' : '')
+      ? displayUserText.slice(0, 46) + (displayUserText.length > 46 ? '…' : '')
       : activeSession.title;
 
     const interimMessages = [...activeSession.messages, userMsg];
@@ -822,7 +848,7 @@ export const AiAssistantView: React.FC<AiAssistantViewProps> = ({
 
     try {
       const historyPayload = interimMessages
-        .filter((m) => !m.id.startsWith('welcome_'))
+        .filter((m) => !m.id.startsWith('welcome_') && !m.isError)
         .slice(-8)
         .map((m) => ({
           role: m.role === 'user' ? 'user' : 'model',
@@ -833,8 +859,17 @@ export const AiAssistantView: React.FC<AiAssistantViewProps> = ({
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
-          message: textToSend,
+          message: rawText,
           history: historyPayload,
+          ...(attachmentToSend
+            ? {
+                attachment: {
+                  fileName: attachmentToSend.fileName,
+                  mimeType: attachmentToSend.mimeType,
+                  dataBase64: attachmentToSend.dataBase64,
+                },
+              }
+            : {}),
           userId: activeUser.id,
           userName: activeUser.name,
           civilId: activeUser.civilId,
@@ -850,22 +885,36 @@ export const AiAssistantView: React.FC<AiAssistantViewProps> = ({
         }),
       });
 
-      const data = await response.json();
-      if (data?.aiServiceNotice && typeof data.aiServiceNotice === 'string') {
-        setAiServiceNotice(data.aiServiceNotice);
-      } else if (response.ok && !data?.isOfflineFallback) {
-        setAiServiceNotice(null);
+      const data = await response.json().catch(() => ({}));
+
+      if (!response.ok || !data?.reply) {
+        const errText =
+          data?.error ||
+          'تعذر الحصول على رد من المستشار الذكي حالياً، يرجى الضغط على «إعادة المحاولة».';
+        const errMsg: AiChatMessage = {
+          id: `err_${Date.now()}`,
+          role: 'assistant',
+          text: String(errText),
+          timestamp: new Date().toLocaleTimeString('ar-KW', {
+            hour: '2-digit',
+            minute: '2-digit',
+          }),
+          isError: true,
+          retryPrompt: rawText || undefined,
+        };
+        const failedSession: AiChatSession = {
+          ...interimSession,
+          messages: [...interimMessages, errMsg],
+          updatedAt: new Date().toISOString(),
+        };
+        upsertAiChatSession(failedSession, false);
+        setSessions(getAiChatSessions(activeUser.id));
+        return;
       }
-      const replyText =
-        response.ok && data?.reply
-          ? String(data.reply)
-          : data?.error ||
-            'تعذر استكمال معالجة الطلب في الوقت الحالي، يرجى إعادة المحاولة بعد لحظات.';
 
       const executedActions: AiExecutedAction[] = Array.isArray(data?.executedActions)
         ? data.executedActions
         : [];
-
       if (executedActions.length > 0) {
         applyExecutedActionsLocally(executedActions);
       }
@@ -873,7 +922,7 @@ export const AiAssistantView: React.FC<AiAssistantViewProps> = ({
       const assistantMsg: AiChatMessage = {
         id: `ast_${Date.now()}`,
         role: 'assistant',
-        text: replyText,
+        text: String(data.reply),
         timestamp: new Date().toLocaleTimeString('ar-KW', {
           hour: '2-digit',
           minute: '2-digit',
@@ -896,264 +945,62 @@ export const AiAssistantView: React.FC<AiAssistantViewProps> = ({
       const errMsg: AiChatMessage = {
         id: `err_${Date.now()}`,
         role: 'assistant',
-        text: 'تعذر الاتصال بالخادم حالياً. تم حفظ رسالتك محلياً ويمكنك إعادة المحاولة.',
+        text: 'تعذر الاتصال بالخادم في هذه اللحظة. يرجى التحقق من الاتصال ثم الضغط على «إعادة المحاولة».',
         timestamp: new Date().toLocaleTimeString('ar-KW', {
           hour: '2-digit',
           minute: '2-digit',
         }),
+        isError: true,
+        retryPrompt: rawText || undefined,
       };
-      const fallbackSession: AiChatSession = {
+      const failedSession: AiChatSession = {
         ...interimSession,
         messages: [...interimMessages, errMsg],
         updatedAt: new Date().toISOString(),
       };
-      upsertAiChatSession(fallbackSession, false);
+      upsertAiChatSession(failedSession, false);
       setSessions(getAiChatSessions(activeUser.id));
     } finally {
       setIsSendingChat(false);
     }
   };
 
-  // Submit new official ticket
-  const handleSubmitOfficialTicket = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!ticketTitle.trim() || !ticketDescription.trim()) {
-      setTicketFormError('يرجى إدخال عنوان المذكرة وتفاصيلها الكاملة قبل الإرسال.');
-      return;
-    }
-
-    setTicketFormError(null);
-    setIsSubmittingTicket(true);
-
-    const refNumber = `MOE-AI-${new Date().getFullYear()}-${Math.floor(
-      1000 + Math.random() * 9000
-    )}`;
-
-    try {
-      const response = await fetch('/api/ai/issue-response', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          title: ticketTitle.trim(),
-          description: ticketDescription.trim(),
-          category: ticketCategory,
-          priority: ticketPriority,
-          userName: activeUser.name,
-          civilId: activeUser.civilId,
-          jobTitle: activeUser.jobTitle,
-          department: activeUser.department,
-          workplace: ticketWorkplace,
-          referenceNumber: refNumber,
-        }),
-      });
-
-      const data = await response.json();
-      if (data?.aiServiceNotice && typeof data.aiServiceNotice === 'string') {
-        setAiServiceNotice(data.aiServiceNotice);
-      }
-      const aiReplyText =
-        response.ok && data?.reply
-          ? String(data.reply)
-          : `تم قيد مذكرتكم رقم (${refNumber}) رسمياً وفق لوائح العاصمة والنشرة التوضيحية رقم 55 لسنة 2024.`;
-
-      const created = addSupportTicket({
-        referenceNumber: refNumber,
-        userId: activeUser.id,
-        userName: activeUser.name,
-        civilId: activeUser.civilId,
-        jobTitle: activeUser.jobTitle,
-        department: activeUser.department,
-        workplace: ticketWorkplace,
-        title: ticketTitle.trim(),
-        category: ticketCategory,
-        priority: ticketPriority,
-        description: ticketDescription.trim(),
-        status: 'resolved_by_ai',
-        aiResponse: aiReplyText,
-        aiDiagnostic: `تشخيص وتوثيق إداري معتمد (${ticketCategory})`,
-        aiLegalReference: 'النشرة التوضيحية رقم (55) لسنة 2024 وقرارات مجلس الخدمة المدنية',
-        aiRespondedAt: new Date().toISOString(),
-        followUps: [],
-      });
-
-      const nextTickets = getSupportTickets(activeUser.id);
-      setTickets(nextTickets);
-      setSelectedTicket(created);
-      setTicketTitle('');
-      setTicketDescription('');
-      setSection('archive');
-      setLastSyncedAt(
-        new Date().toLocaleTimeString('ar-KW', { hour: '2-digit', minute: '2-digit' })
-      );
-      showTransientNotice(`تم إصدار التذكرة الرسمية (${refNumber}) وحفظها في السحابة`);
-    } catch {
-      setTicketFormError('تعذر إصدار التذكرة حالياً، يرجى التحقق من الاتصال والمحاولة مجدداً.');
-    } finally {
-      setIsSubmittingTicket(false);
-    }
+  const handleOpenPrintMemo = (text: string) => {
+    setPrintableMemo({
+      subject: extractMemoSubject(text),
+      body: text,
+      createdAtLabel: new Date().toLocaleDateString('ar-KW', {
+        year: 'numeric',
+        month: 'long',
+        day: 'numeric',
+      }),
+    });
   };
 
-  // Send follow-up on an existing ticket
-  const handleSendTicketFollowUp = async () => {
-    if (!selectedTicket || !followUpInput.trim() || isSendingFollowUp) return;
-    const query = followUpInput.trim();
-    setFollowUpInput('');
-    setIsSendingFollowUp(true);
-
-    addTicketFollowUp(selectedTicket.id, query, 'user');
-    let refreshed = getSupportTickets(activeUser.id);
-    let current = refreshed.find((t) => t.id === selectedTicket.id) || selectedTicket;
-    setTickets(refreshed);
-    setSelectedTicket({ ...current });
-
-    try {
-      const response = await fetch('/api/ai/issue-response', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          title: current.title,
-          description: current.description,
-          category: current.category,
-          userName: current.userName,
-          civilId: current.civilId,
-          jobTitle: current.jobTitle,
-          workplace: current.workplace,
-          referenceNumber: current.referenceNumber,
-          followUpQuestion: query,
-          previousAiResponse: current.aiResponse,
-        }),
-      });
-
-      const data = await response.json();
-      const followReply =
-        response.ok && data?.reply
-          ? String(data.reply)
-          : 'تم توثيق استفساركم الإضافي وربطه بملف المعاملة وفق الضوابط الوزارية المعتمدة.';
-
-      addTicketFollowUp(current.id, followReply, 'ai');
-      refreshed = getSupportTickets(activeUser.id);
-      current = refreshed.find((t) => t.id === current.id) || current;
-      setTickets(refreshed);
-      setSelectedTicket({ ...current });
-      setLastSyncedAt(
-        new Date().toLocaleTimeString('ar-KW', { hour: '2-digit', minute: '2-digit' })
-      );
-    } finally {
-      setIsSendingFollowUp(false);
-    }
-  };
-
-  const handleDeleteTicket = (ticketId: string) => {
-    deleteSupportTicket(ticketId, activeUser.id);
-    const updated = getSupportTickets(activeUser.id);
-    setTickets(updated);
-    if (selectedTicket?.id === ticketId) {
-      setSelectedTicket(updated[0] || null);
-    }
-    showTransientNotice('تم حذف التذكرة الرسمية وتحديث السحابة');
-  };
-
-  // Live metrics for contextual header
-  const pendingTasksCount = tasks.filter((t) => t.status !== 'completed').length;
-
-  const filteredSessions = sessions.filter(
-    (s) =>
-      !sessionSearch.trim() ||
-      s.title.toLowerCase().includes(sessionSearch.toLowerCase()) ||
-      s.messages.some((m) => m.text.toLowerCase().includes(sessionSearch.toLowerCase()))
+  const pendingTasksCount = useMemo(
+    () =>
+      tasks.filter((t) => t.status !== 'completed').length +
+      teacherTasks.filter((t) => t.status !== 'completed').length,
+    [tasks, teacherTasks]
   );
 
-  const filteredTickets = tickets.filter((t) => {
-    const matchesCat = ticketCategoryFilter === 'all' || t.category === ticketCategoryFilter;
-    const matchesSearch =
-      !ticketSearch.trim() ||
-      t.title.toLowerCase().includes(ticketSearch.toLowerCase()) ||
-      t.referenceNumber.toLowerCase().includes(ticketSearch.toLowerCase()) ||
-      t.description.toLowerCase().includes(ticketSearch.toLowerCase());
-    return matchesCat && matchesSearch;
-  });
+  const filteredSessions = useMemo(
+    () =>
+      sessions.filter((s) =>
+        s.title.toLowerCase().includes(sessionSearch.trim().toLowerCase())
+      ),
+    [sessions, sessionSearch]
+  );
 
-  const filteredLaws = searchKuwaitCscLaws(lawSearch, lawCategoryFilter);
-
-  const executiveQuickActions = [
-    {
-      label: 'ملخص بصمتي ومهامي اليوم',
-      prompt: 'اعرض ملخصاً دقيقاً لحالة بصمتي اليوم ومهامي الجارية وأهم ما يجب إنجازه الآن.',
-    },
-    {
-      label: todayPunches.checkIn
-        ? `حساب انصرافي (${todayPunches.checkIn.timeFormatted})`
-        : 'حساب انصراف الدوام المرن',
-      prompt: todayPunches.checkIn
-        ? `سجلت حضوري اليوم الساعة ${todayPunches.checkIn.timeFormatted}${
-            todayPunches.checkIn.permissionStartTime
-              ? ` مع استئذان ${todayPunches.checkIn.permissionStartTime}`
-              : ''
-          }، احسب موعد انصرافي الرسمي.`
-        : 'احسب موعد انصرافي الرسمي وفق الدوام المرن إذا حضرت الساعة 07:30 صباحاً.',
-    },
-    {
-      label: 'المرضيات والمجلس الطبي',
-      prompt: 'ما هي شرائح الإجازات المرضية السنوية في ديوان الخدمة المدنية ومتى يُحال الموظف للمجلس الطبي العام؟',
-    },
-    {
-      label: 'ضوابط تخفيف ساعات العمل',
-      prompt: 'ما ضوابط تخفيف ساعات العمل (الرضاعة، المجلس الطبي، ذوي الإعاقة، المكلف بالرعاية) ومدة كل حالة؟',
-    },
-    {
-      label: 'الانقطاع ووقف الراتب (م 81)',
-      prompt: 'ما أحكام المادة 81 من نظام الخدمة المدنية بشأن الانقطاع عن العمل ووقف الراتب والاستقالة الحكمية؟',
-    },
-    {
-      label: 'الأعمال الممتازة (128–180)',
-      prompt: 'ما شروط استحقاق الأعمال الممتازة وتقييم الكفاءة وعدد أيام العمل الفعلية المطلوبة لكل مرحلة وللإداريين؟',
-    },
-    {
-      label: 'الوضع والأمومة والعدة',
-      prompt: 'ما مدة وضوابط إجازة الوضع ورعاية الأمومة وإجازة العدة حسب نظام الخدمة المدنية الكويتي؟',
-    },
-    {
-      label: 'العقوبات والتحقيق ومحو العقوبة',
-      prompt: 'ما هي العقوبات التأديبية وحدود الخصم وفترات محو العقوبات في قانون الخدمة المدنية؟',
-    },
-    {
-      label: 'الترقية والنقل والاستقالة',
-      prompt: 'ما شروط الترقية بالاختيار وضوابط سحب الاستقالة ومهلة البت فيها (30 يوماً)؟',
-    },
-  ];
-
-  const officialTemplates: Array<{ title: string; cat: IssueCategory; desc: string }> = [
-    {
-      title: 'استفسار رسمي حول الدوام المرن والاستئذان الصباحي وتخفيف العمل',
-      cat: 'دوام وبصمة والدوام المرن',
-      desc: 'أرجو الإفادة الرسمية بموعد الانصراف المعتمد عند وجود استئذان صباحي (07:00 أو 07:30 أو 08:00) وضوابط تخفيف ساعات العمل للرضاعة والمجلس الطبي وذوي الإعاقة والمكلف بالرعاية وفق النشرة التوضيحية 55/2024.',
-    },
-    {
-      title: 'استفسار عن شرائح الإجازات المرضية (60 يوماً) واستبدال المرضية أو الإحالة للمجلس الطبي',
-      cat: 'استفسارات إدارية ولوائح الخدمة',
-      desc: 'يرجى بيان الرصيد المتبقي من شرائح الإجازات المرضية السنوية (15 كامل / 15 نصف / 15 ربع / 15 بدون راتب) وإجراءات استبدال المرضية من الرصيد الدوري أو الإحالة للمجلس الطبي العام ومباشرة العمل.',
-    },
-    {
-      title: 'استفسار حول شروط مكافأة الأعمال الممتازة والأيام الفعلية للمراحل (128/131/141/144)',
-      cat: 'استفسارات إدارية ولوائح الخدمة',
-      desc: 'أرجو توضيح الحد الأدنى لأيام العمل الفعلية حسب المرحلة التعليمية (128 رياض أطفال، 131 ابتدائي ومتوسط، 141 ثانوي، 144 موجهون، 180 إداريون) ونسبة التقييم السنوي المطلوبة ومدى تأثير الإجازات والتغيب الجزئي.',
-    },
-    {
-      title: 'مذكرة بشأن الانقطاع عن العمل / وقف وصرف الراتب / تسوية الوضع (المادة 81)',
-      cat: 'استفسارات إدارية ولوائح الخدمة',
-      desc: 'يرجى إفادتنا بالإجراء القانوني المعتمد لرفع وقف الراتب أو تسوية الوضع الوظيفي وتقديم العذر المقبول وفق المادة (81) من مرسوم نظام الخدمة المدنية، أو ضوابط تقديم وسحب الاستقالة خلال مهلة الـ 30 يوماً.',
-    },
-    {
-      title: 'مذكرة بشأن توزيع نصاب الحصص الأسبوعي وحصص الاحتياط',
-      cat: 'الميدان التربوي والمدارس والأنصبة',
-      desc: 'يرجى بيان الضوابط التنظيمية المعتمدة للحد الأقصى لنصاب الحصص الأسبوعي للمعلم الكويتي وآلية توزيع حصص الاحتياط والمناوبة بالتساوي وتخفيف الأنصبة بقرار المجلس الطبي.',
-    },
-  ];
+  const filteredCscLaws = useMemo(
+    () => searchKuwaitCscLaws(lawSearch, lawCategoryFilter),
+    [lawSearch, lawCategoryFilter]
+  );
 
   const renderMessageContent = (content: string) => {
     const lines = content.split('\n');
     return (
-      <div className="space-y-1.5 text-xs sm:text-[13.5px] leading-relaxed">
+      <div className="space-y-1.5 text-sm leading-7 text-slate-800 dark:text-slate-100">
         {lines.map((line, idx) => {
           const trimmed = line.trim();
           if (!trimmed) return <div key={idx} className="h-1" />;
@@ -1162,10 +1009,22 @@ export const AiAssistantView: React.FC<AiAssistantViewProps> = ({
             return (
               <h4
                 key={idx}
-                className="font-bold text-slate-900 dark:text-white pt-1.5 pb-0.5 text-xs sm:text-sm"
+                className="font-bold text-slate-900 dark:text-white pt-1.5 text-sm"
               >
                 {trimmed.replace(/^[#\s]+/, '')}
               </h4>
+            );
+          }
+
+          if (/^(الموضوع|الخلاصة|الضوابط|الإجراء المطلوب|السند النظامي)\s*[:：]/.test(trimmed)) {
+            const sepIdx = trimmed.search(/[:：]/);
+            const label = trimmed.slice(0, sepIdx + 1);
+            const rest = trimmed.slice(sepIdx + 1).trim();
+            return (
+              <p key={idx} className="leading-7">
+                <strong className="font-bold text-slate-900 dark:text-white">{label}</strong>{' '}
+                <span>{rest}</span>
+              </p>
             );
           }
 
@@ -1176,8 +1035,8 @@ export const AiAssistantView: React.FC<AiAssistantViewProps> = ({
             /^\d+\./.test(trimmed)
           ) {
             return (
-              <div key={idx} className="flex items-start gap-2 pr-1">
-                <span className="text-emerald-600 dark:text-emerald-400 font-bold select-none">
+              <div key={idx} className="flex items-start gap-2 pr-0.5">
+                <span className="text-emerald-600 dark:text-emerald-400 font-bold select-none mt-0.5">
                   •
                 </span>
                 <span className="flex-1">
@@ -1194,86 +1053,251 @@ export const AiAssistantView: React.FC<AiAssistantViewProps> = ({
   };
 
   return (
-    <div className="space-y-4">
-      {/* Workspace Top Summary & Live Employee Context Strip */}
-      <section className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-4 sm:p-5">
-        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pb-3.5 border-b border-slate-200/80 dark:border-slate-800">
-          <div className="flex items-start gap-3">
-            <div className="w-10 h-10 rounded-xl bg-emerald-600 text-white flex items-center justify-center shrink-0">
+    <div className="w-full animate-fade-in">
+      {/* Hidden file picker for JPG/PNG/WebP/PDF circular & document analysis */}
+      <input
+        ref={fileInputRef}
+        type="file"
+        accept="image/jpeg,image/png,image/webp,application/pdf"
+        onChange={handleFileInputChange}
+        className="hidden"
+      />
+
+      {/* Calm Full-Width Executive Chat Canvas (Zero Permanent Sidebars) */}
+      <section
+        aria-label="المساعد الذكي التنفيذي"
+        onDragOver={(e) => {
+          e.preventDefault();
+          if (!isDraggingFile) setIsDraggingFile(true);
+        }}
+        onDragLeave={(e) => {
+          if (e.currentTarget === e.target) setIsDraggingFile(false);
+        }}
+        onDrop={(e) => {
+          e.preventDefault();
+          setIsDraggingFile(false);
+          const dropped = e.dataTransfer.files?.[0];
+          loadAttachmentFile(dropped);
+        }}
+        className={`relative w-full bg-white dark:bg-slate-900 border ${
+          isDraggingFile
+            ? 'border-emerald-500 ring-2 ring-emerald-500/20'
+            : 'border-slate-200 dark:border-slate-800'
+        } rounded-2xl flex flex-col overflow-hidden ${
+          isCompactFrame
+            ? 'h-[600px]'
+            : 'h-[calc(100vh-10.5rem)] min-h-[560px] max-h-[820px]'
+        } print:hidden`}
+      >
+        {/* Minimal Single-Row Header */}
+        <header className="px-4 sm:px-6 py-3 border-b border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 flex flex-wrap items-center justify-between gap-3 shrink-0">
+          <div className="flex items-center gap-3 min-w-0">
+            <div className="w-9 h-9 rounded-xl bg-emerald-600 text-white flex items-center justify-center shrink-0">
               <Bot className="w-5 h-5" />
             </div>
-            <div>
-              <h2 className="text-base sm:text-lg font-bold text-slate-900 dark:text-white tracking-tight">
+            <div className="min-w-0">
+              <h2 className="text-sm sm:text-base font-bold text-slate-900 dark:text-white truncate">
                 المساعد الذكي التنفيذي · مستشار ديوان الخدمة المدنية الكويتي
               </h2>
-              <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
-                محدّث بجميع قوانين ولوائح ديوان الخدمة المدنية الكويتي وتعاميم العاصمة ومرتبط مباشرة بسجلات بصمتك ومهامك اليومية
-              </p>
+              <div className="mt-0.5 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[11px] text-slate-500 dark:text-slate-400 tabular-nums">
+                <span>
+                  حضور اليوم:{' '}
+                  <strong className="font-semibold text-slate-700 dark:text-slate-200">
+                    {todayPunches.checkIn ? todayPunches.checkIn.timeFormatted : 'غير مسجل'}
+                  </strong>
+                </span>
+                <span aria-hidden="true">·</span>
+                <span>
+                  مهام جارية:{' '}
+                  <strong className="font-mono font-semibold text-slate-700 dark:text-slate-200">
+                    {pendingTasksCount}
+                  </strong>
+                </span>
+                {lastSyncedAt && (
+                  <>
+                    <span aria-hidden="true" className="hidden sm:inline">
+                      ·
+                    </span>
+                    <span className="hidden sm:inline">مزامنة {lastSyncedAt}</span>
+                  </>
+                )}
+              </div>
             </div>
           </div>
 
-          <div className="flex items-center gap-2 shrink-0">
-            <button
-              type="button"
-              onClick={() => void syncWithCloud(true)}
-              disabled={isSyncingCloud}
-              className="px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 hover:bg-slate-100 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 text-xs font-medium flex items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap shrink-0 disabled:opacity-60"
-            >
-              <Cloud className={`w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400 ${isSyncingCloud ? 'animate-bounce' : ''}`} />
-              <span>{isSyncingCloud ? 'جاري المزامنة...' : 'مزامنة السحابة'}</span>
-            </button>
-
+          {/* Quiet On-Demand Utility Controls */}
+          <div className="flex items-center gap-1.5 shrink-0">
             <button
               type="button"
               onClick={handleStartNewSession}
-              className="px-3.5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold flex items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap shrink-0"
+              className="h-8 px-3 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold inline-flex items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap shrink-0"
             >
-              <Plus className="w-4 h-4" />
+              <Plus className="w-3.5 h-3.5" />
               <span>محادثة جديدة</span>
             </button>
-          </div>
-        </div>
 
-        {/* Clean Unboxed Live Employee Context Metadata (Zero-Pill Discipline + Tabular Numerals) */}
-        <div className="pt-3 flex flex-wrap items-center justify-between gap-2 text-xs text-slate-600 dark:text-slate-400">
-          <div className="flex flex-wrap items-center gap-x-2 gap-y-1 tabular-nums">
-            <span>
-              حضور اليوم:{' '}
-              <strong className="text-slate-900 dark:text-slate-200">
-                {todayPunches.checkIn ? todayPunches.checkIn.timeFormatted : 'غير مسجل'}
-              </strong>
-            </span>
-            <span aria-hidden="true">·</span>
-            <span>
-              انصراف اليوم:{' '}
-              <strong className="text-slate-900 dark:text-slate-200">
-                {todayPunches.checkOut ? todayPunches.checkOut.timeFormatted : 'غير مسجل'}
-              </strong>
-            </span>
-            <span aria-hidden="true">·</span>
-            <span>
-              مهام قيد التنفيذ:{' '}
-              <strong className="font-mono tabular-nums text-slate-900 dark:text-slate-200">
-                {pendingTasksCount}
-              </strong>
-            </span>
-          </div>
+            <button
+              type="button"
+              onClick={() => setShowHistoryDrawer(true)}
+              className="h-8 px-2.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800/80 hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-700 dark:text-slate-200 text-xs font-semibold inline-flex items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap shrink-0"
+              title="سجل المحادثات المحفوظة"
+            >
+              <Clock className="w-3.5 h-3.5 text-slate-500 dark:text-slate-400" />
+              <span>السجل</span>
+              <span className="font-mono tabular-nums text-[11px] text-slate-400 dark:text-slate-500">
+                {sessions.length}
+              </span>
+            </button>
 
-          <div className="text-[11px] text-slate-500 dark:text-slate-400 tabular-nums">
-            <span>الجلسات المحفوظة: {sessions.length}</span>
-            <span className="mx-1.5" aria-hidden="true">·</span>
-            <span>التذاكر الرسمية: {tickets.length}</span>
-            {lastSyncedAt && (
-              <>
-                <span className="mx-1.5" aria-hidden="true">·</span>
-                <span>آخر مزامنة {lastSyncedAt}</span>
-              </>
-            )}
-          </div>
-        </div>
+            <button
+              type="button"
+              onClick={() => setShowLawsModal(true)}
+              className="h-8 px-2.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800/80 hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-700 dark:text-slate-200 text-xs font-semibold inline-flex items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap shrink-0"
+              title="مرجع قوانين ديوان الخدمة المدنية"
+            >
+              <Scale className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400" />
+              <span className="hidden sm:inline">القوانين</span>
+            </button>
 
+            <div className="relative">
+              <button
+                type="button"
+                onClick={() => setShowVoicePopover((prev) => !prev)}
+                className={`h-8 w-8 rounded-lg border inline-flex items-center justify-center transition-colors cursor-pointer shrink-0 ${
+                  showVoicePopover || playingAudioId
+                    ? 'border-emerald-500 bg-emerald-50 dark:bg-emerald-950/40 text-emerald-700 dark:text-emerald-300'
+                    : 'border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800/80 hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-600 dark:text-slate-300'
+                }`}
+                title="إعدادات القراءة الصوتية بالعربية"
+                aria-label="إعدادات القراءة الصوتية"
+              >
+                <SlidersHorizontal className="w-3.5 h-3.5" />
+              </button>
+
+              {showVoicePopover && (
+                <div className="absolute left-0 top-10 z-30 w-64 p-3.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 shadow-lg space-y-3">
+                  <div className="flex items-center justify-between">
+                    <span className="text-xs font-bold text-slate-900 dark:text-white inline-flex items-center gap-1.5">
+                      <Volume2 className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400" />
+                      <span>إعدادات الصوت العربي</span>
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => setShowVoicePopover(false)}
+                      className="text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 cursor-pointer"
+                    >
+                      <X className="w-3.5 h-3.5" />
+                    </button>
+                  </div>
+
+                  <div className="space-y-1">
+                    <label className="block text-[11px] font-semibold text-slate-500 dark:text-slate-400">
+                      نبرة الصوت
+                    </label>
+                    <select
+                      value={selectedTtsVoice}
+                      onChange={(e) => handleChangeSpeechVoice(e.target.value)}
+                      className="w-full h-8 px-2.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-xs font-semibold text-slate-800 dark:text-slate-200 focus:outline-none focus:ring-2 focus:ring-emerald-500/30"
+                    >
+                      {ARABIC_TTS_VOICE_OPTIONS.map((v) => (
+                        <option key={v.id} value={v.id}>
+                          {v.label}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+
+                  <div className="space-y-1">
+                    <span className="block text-[11px] font-semibold text-slate-500 dark:text-slate-400">
+                      سرعة القراءة
+                    </span>
+                    <div className="grid grid-cols-4 gap-1 p-0.5 rounded-lg bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700">
+                      {ARABIC_SPEECH_RATE_OPTIONS.map((rateObj) => (
+                        <button
+                          key={rateObj.value}
+                          type="button"
+                          onClick={() => handleChangeSpeechRate(rateObj.value)}
+                          className={`py-1 rounded-md text-[11px] font-bold tabular-nums cursor-pointer transition-colors ${
+                            speechRate === rateObj.value
+                              ? 'bg-emerald-600 text-white'
+                              : 'text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white'
+                          }`}
+                        >
+                          {rateObj.label}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+
+                  <button
+                    type="button"
+                    onClick={() => void handleToggleSpeech(ARABIC_TEST_SAMPLE_TEXT, 'test_arabic_voice')}
+                    className="w-full h-8 rounded-lg border border-emerald-200 dark:border-emerald-800 bg-emerald-50/80 dark:bg-emerald-950/40 hover:bg-emerald-100 dark:hover:bg-emerald-900/50 text-emerald-800 dark:text-emerald-200 text-xs font-bold inline-flex items-center justify-center gap-1.5 cursor-pointer"
+                  >
+                    <Volume2 className="w-3.5 h-3.5" />
+                    <span>تجربة الصوت العربي</span>
+                  </button>
+                </div>
+              )}
+            </div>
+          </div>
+        </header>
+
+        {/* Subtle Active Audio Playback Bar (Visible ONLY while audio is playing) */}
+        {playingAudioId && (
+          <div className="px-4 sm:px-6 py-2 border-b border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950/70 flex items-center justify-between gap-2 text-xs shrink-0">
+            <div className="flex items-center gap-2 text-slate-700 dark:text-slate-300">
+              {audioPlaybackState === 'loading' ? (
+                <>
+                  <RefreshCw className="w-3.5 h-3.5 text-emerald-600 animate-spin" />
+                  <span>جاري تجهيز القراءة الصوتية...</span>
+                </>
+              ) : (
+                <>
+                  <Volume2 className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400" />
+                  <span>
+                    {audioSourceMode === 'server_ai' ? 'قراءة عربية فصيحة' : 'صوت الجهاز العربي'}
+                    <span className="mx-1.5" aria-hidden="true">·</span>
+                    {audioPlaybackState === 'paused' ? 'متوقف مؤقتاً' : 'قيد التشغيل'}
+                  </span>
+                </>
+              )}
+            </div>
+            <div className="flex items-center gap-1.5">
+              {audioPlaybackState !== 'loading' && (
+                <button
+                  type="button"
+                  onClick={handlePauseResumeSpeech}
+                  className="h-7 px-2.5 rounded-md border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-200 text-xs font-semibold inline-flex items-center gap-1 cursor-pointer"
+                >
+                  {audioPlaybackState === 'paused' ? (
+                    <>
+                      <Play className="w-3 h-3 text-emerald-600" />
+                      <span>استئناف</span>
+                    </>
+                  ) : (
+                    <>
+                      <Pause className="w-3 h-3 text-amber-600" />
+                      <span>إيقاف مؤقت</span>
+                    </>
+                  )}
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={handleStopSpeech}
+                className="h-7 px-2.5 rounded-md bg-rose-600 hover:bg-rose-700 text-white text-xs font-semibold inline-flex items-center gap-1 cursor-pointer"
+              >
+                <Square className="w-3 h-3" />
+                <span>إيقاف</span>
+              </button>
+            </div>
+          </div>
+        )}
+
+        {/* Inline Transient Toast Bar */}
         {inlineNotice && (
-          <div className="mt-3 px-3.5 py-2 rounded-xl bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-200 dark:border-emerald-800/70 text-emerald-800 dark:text-emerald-200 text-xs font-medium flex items-center justify-between">
+          <div className="px-4 sm:px-6 py-2 border-b border-emerald-200 dark:border-emerald-900/60 bg-emerald-50 dark:bg-emerald-950/40 text-emerald-800 dark:text-emerald-200 text-xs font-medium flex items-center justify-between gap-2 shrink-0">
             <span>{inlineNotice}</span>
             <button
               type="button"
@@ -1284,266 +1308,495 @@ export const AiAssistantView: React.FC<AiAssistantViewProps> = ({
             </button>
           </div>
         )}
-      </section>
 
-      {/* Arabic Voice Playback & Speed Control Bar */}
-      <div className="p-3 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 flex flex-col lg:flex-row lg:items-center justify-between gap-2.5">
-        <div className="flex items-center gap-2.5 flex-wrap">
-          <div className="flex items-center gap-1.5 text-xs font-bold text-slate-900 dark:text-white whitespace-nowrap shrink-0">
-            <Volume2 className="w-4 h-4 text-emerald-600 dark:text-emerald-400" />
-            <span>الاستماع باللغة العربية</span>
-          </div>
-
-          <select
-            value={selectedTtsVoice}
-            onChange={(e) => handleChangeSpeechVoice(e.target.value)}
-            aria-label="اختيار الصوت العربي"
-            className="px-2.5 py-1.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-xs font-semibold text-slate-800 dark:text-slate-200 focus:outline-none focus:ring-2 focus:ring-emerald-500/40 cursor-pointer"
-          >
-            {ARABIC_TTS_VOICE_OPTIONS.map((v) => (
-              <option key={v.id} value={v.id}>
-                {v.label}
-              </option>
-            ))}
-          </select>
-
-          <div className="flex items-center gap-1 p-0.5 rounded-xl bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700">
-            <span className="text-[11px] font-medium text-slate-500 dark:text-slate-400 px-1.5 whitespace-nowrap">
-              سرعة القراءة:
-            </span>
-            {ARABIC_SPEECH_RATE_OPTIONS.map((rateObj) => {
-              const isSelected = speechRate === rateObj.value;
-              return (
-                <button
-                  key={rateObj.value}
-                  type="button"
-                  onClick={() => handleChangeSpeechRate(rateObj.value)}
-                  className={`px-2 py-1 rounded-lg text-[11px] tabular-nums font-bold transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
-                    isSelected
-                      ? 'bg-emerald-600 text-white'
-                      : 'text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white'
-                  }`}
-                >
-                  {rateObj.label}
-                </button>
-              );
-            })}
-          </div>
-        </div>
-
-        <div className="flex items-center gap-2 flex-wrap justify-between lg:justify-end">
-          {playingAudioId ? (
-            <>
-              <span className="text-[11px] font-medium text-slate-600 dark:text-slate-300 flex items-center gap-1.5 tabular-nums">
-                {audioPlaybackState === 'loading' ? (
-                  <>
-                    <RefreshCw className="w-3.5 h-3.5 text-emerald-600 animate-spin" />
-                    <span>جاري تجهيز القراءة العربية...</span>
-                  </>
-                ) : (
-                  <span>
-                    {audioSourceMode === 'server_ai' ? 'صوت عربي فصيح' : 'صوت الجهاز العربي'}
-                    <span className="mx-1" aria-hidden="true">·</span>
-                    {audioPlaybackState === 'paused' ? 'متوقف مؤقتاً' : 'قيد التشغيل'}
-                  </span>
-                )}
-              </span>
-
-              {audioPlaybackState !== 'loading' && (
-                <button
-                  type="button"
-                  onClick={handlePauseResumeSpeech}
-                  className="px-2.5 py-1.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 hover:border-emerald-500 text-slate-800 dark:text-slate-200 text-xs font-bold flex items-center gap-1 transition-colors cursor-pointer whitespace-nowrap shrink-0"
-                >
-                  {audioPlaybackState === 'paused' ? (
-                    <>
-                      <Play className="w-3.5 h-3.5 text-emerald-600" />
-                      <span>استئناف</span>
-                    </>
-                  ) : (
-                    <>
-                      <Pause className="w-3.5 h-3.5 text-amber-600" />
-                      <span>إيقاف مؤقت</span>
-                    </>
-                  )}
-                </button>
-              )}
-
-              <button
-                type="button"
-                onClick={handleStopSpeech}
-                className="px-2.5 py-1.5 rounded-xl bg-rose-600 hover:bg-rose-500 text-white text-xs font-bold flex items-center gap-1 transition-colors cursor-pointer whitespace-nowrap shrink-0"
-              >
-                <Square className="w-3 h-3" />
-                <span>إيقاف</span>
-              </button>
-            </>
-          ) : (
-            <div className="flex items-center gap-2 flex-wrap">
-              <span className="text-[11px] text-slate-500 dark:text-slate-400">
-                قراءة عربية خالصة مع تعريب الأرقام والرموز تلقائياً
-              </span>
-              <button
-                type="button"
-                onClick={() => void handleToggleSpeech(ARABIC_TEST_SAMPLE_TEXT, 'test_arabic_voice')}
-                className="px-2.5 py-1.5 rounded-xl border border-emerald-200 dark:border-emerald-800 bg-emerald-50/80 dark:bg-emerald-950/40 hover:bg-emerald-100 dark:hover:bg-emerald-900/50 text-emerald-800 dark:text-emerald-200 text-[11px] font-bold flex items-center gap-1 transition-colors cursor-pointer whitespace-nowrap shrink-0"
-              >
-                <Volume2 className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400" />
-                <span>تجربة الصوت العربي</span>
-              </button>
-            </div>
-          )}
-        </div>
-      </div>
-
-      {/* Interactive Segmented Workspace Mode Controls */}
-      <div className="flex items-center justify-between gap-2 flex-wrap">
-        <div className="flex items-center gap-1 p-1 bg-slate-200/70 dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl overflow-x-auto max-w-full">
-          <button
-            type="button"
-            onClick={() => setSection('chat')}
-            className={`px-3.5 py-2 rounded-lg text-xs font-bold flex items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
-              section === 'chat'
-                ? 'bg-white dark:bg-slate-800 text-slate-900 dark:text-white shadow-2xs'
-                : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
-            }`}
-          >
-            <MessageSquare className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400" />
-            <span>المحادثة التنفيذية</span>
-          </button>
-
-          <button
-            type="button"
-            onClick={() => setSection('laws')}
-            className={`px-3.5 py-2 rounded-lg text-xs font-bold flex items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
-              section === 'laws'
-                ? 'bg-white dark:bg-slate-800 text-slate-900 dark:text-white shadow-2xs'
-                : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
-            }`}
-          >
-            <Scale className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400" />
-            <span className="tabular-nums">مرجع قوانين الخدمة المدنية ({KUWAIT_CSC_LAWS.length})</span>
-          </button>
-
-          <button
-            type="button"
-            onClick={() => setSection('new_ticket')}
-            className={`px-3.5 py-2 rounded-lg text-xs font-bold flex items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
-              section === 'new_ticket'
-                ? 'bg-white dark:bg-slate-800 text-slate-900 dark:text-white shadow-2xs'
-                : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
-            }`}
-          >
-            <FileText className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400" />
-            <span>توثيق مذكرة رسمية</span>
-          </button>
-
-          <button
-            type="button"
-            onClick={() => setSection('archive')}
-            className={`px-3.5 py-2 rounded-lg text-xs font-bold flex items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
-              section === 'archive'
-                ? 'bg-white dark:bg-slate-800 text-slate-900 dark:text-white shadow-2xs'
-                : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
-            }`}
-          >
-            <FolderArchive className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400" />
-            <span className="tabular-nums">أرشيف التذاكر ({tickets.length})</span>
-          </button>
-        </div>
-
-        {section === 'chat' && (
-          <button
-            type="button"
-            onClick={() => setShowMobileSessions((prev) => !prev)}
-            className={`${
-              isCompactFrame ? 'flex' : 'flex lg:hidden'
-            } items-center gap-1.5 px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 text-xs font-bold text-slate-700 dark:text-slate-200 cursor-pointer whitespace-nowrap shrink-0`}
-          >
-            <Clock className="w-3.5 h-3.5 text-emerald-600" />
-            <span className="tabular-nums">سجل المحادثات ({sessions.length})</span>
-          </button>
-        )}
-      </div>
-
-      {/* ===================================================================== */}
-      {/* SECTION 1: EXECUTIVE CONVERSATIONAL WORKSPACE                         */}
-      {/* ===================================================================== */}
-      {section === 'chat' && (
+        {/* Centered Calm Messages Stream */}
         <div
-          className={`grid gap-4 ${
-            isCompactFrame ? 'grid-cols-1' : 'grid-cols-1 lg:grid-cols-12'
-          } items-stretch`}
+          ref={chatScrollRef}
+          className="flex-1 overflow-y-auto px-4 sm:px-6 py-6 bg-slate-50/40 dark:bg-slate-950/30"
         >
-          {/* Cloud Sessions Sidebar */}
-          <aside
-            className={`${
-              isCompactFrame
-                ? showMobileSessions
-                  ? 'block'
-                  : 'hidden'
-                : showMobileSessions
-                ? 'block lg:col-span-4 xl:col-span-3'
-                : 'hidden lg:block lg:col-span-4 xl:col-span-3'
-            } bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl flex flex-col overflow-hidden h-[560px] sm:h-[620px]`}
-          >
-            <div className="p-3.5 border-b border-slate-200 dark:border-slate-800 space-y-2.5">
-              <div className="flex items-center justify-between">
-                <h3 className="text-xs font-bold text-slate-900 dark:text-white">
-                  المحادثات المحفوظة سحابياً
-                </h3>
-                <span className="text-[11px] text-slate-500 font-mono tabular-nums">
-                  {sessions.length}
-                </span>
-              </div>
+          <div className="max-w-4xl mx-auto space-y-5">
+            {/* Calm Welcome Hero & 4 Core Capability Starters (First-Turn State) */}
+            {!hasUserMessages && (
+              <div className="py-4 sm:py-6 space-y-6">
+                <div className="text-center max-w-2xl mx-auto space-y-2">
+                  <div className="w-11 h-11 mx-auto rounded-2xl bg-emerald-600 text-white flex items-center justify-center">
+                    <Bot className="w-5 h-5" />
+                  </div>
+                  <h3 className="text-lg sm:text-xl font-extrabold text-slate-900 dark:text-white tracking-tight">
+                    مرحباً {activeUser.name}، كيف يمكنني خدمتك الآن؟
+                  </h3>
+                  <p className="text-xs sm:text-sm text-slate-500 dark:text-slate-400 leading-relaxed">
+                    إجابات مختصرة ومباشرة في لوائح ديوان الخدمة المدنية الكويتي، صياغة كتب رسمية جاهزة للطباعة، تحليل صور وملفات PDF، وتنفيذ مهامك وبصمتك فوراً.
+                  </p>
+                </div>
 
-              <div className="relative">
-                <Search className="w-3.5 h-3.5 text-slate-400 absolute right-3 top-1/2 -translate-y-1/2" />
-                <input
-                  type="text"
-                  value={sessionSearch}
-                  onChange={(e) => setSessionSearch(e.target.value)}
-                  placeholder="بحث في المحادثات..."
-                  className="w-full pr-8 pl-3 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-xs text-slate-900 dark:text-white placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-emerald-500/40"
-                />
-              </div>
-            </div>
-
-            <div className="flex-1 overflow-y-auto divide-y divide-slate-100 dark:divide-slate-800/80">
-              {filteredSessions.length === 0 ? (
-                <div className="p-6 text-center text-xs text-slate-500 dark:text-slate-400 space-y-2">
-                  <p>لا توجد محادثات مطابقة لعبارة البحث.</p>
+                {/* 4 Focused Capability Cards (Zero Clutter) */}
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                   <button
                     type="button"
-                    onClick={() => setSessionSearch('')}
-                    className="text-emerald-600 dark:text-emerald-400 font-bold hover:underline cursor-pointer"
+                    disabled={isSendingChat}
+                    onClick={() =>
+                      void handleSendMessage(
+                        'ما شروط الأعمال الممتازة وعدد الأيام الفعلية للمراحل التعليمية والإداريين؟'
+                      )
+                    }
+                    className="text-right p-4 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 hover:border-emerald-400 dark:hover:border-emerald-700 transition-colors cursor-pointer group"
                   >
-                    إظهار جميع المحادثات
+                    <div className="flex items-center gap-2 text-xs font-bold text-slate-900 dark:text-white">
+                      <Scale className="w-4 h-4 text-emerald-600 dark:text-emerald-400 shrink-0" />
+                      <span>استشارة لوائح ودوام وإجازات</span>
+                    </div>
+                    <p className="mt-1.5 text-xs text-slate-500 dark:text-slate-400 leading-relaxed">
+                      الدوام المرن، الاستئذانات، الإجازات بأنواعها، وضوابط الأعمال الممتازة بإجابة مباشرة.
+                    </p>
                   </button>
+
+                  <button
+                    type="button"
+                    disabled={isSendingChat}
+                    onClick={() =>
+                      void handleSendMessage(
+                        'صُغ كتاباً إدارياً رسمياً جاهزاً للطباعة للاستفسار عن رصيد الإجازات الدورية وإفادة القسم.'
+                      )
+                    }
+                    className="text-right p-4 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 hover:border-emerald-400 dark:hover:border-emerald-700 transition-colors cursor-pointer group"
+                  >
+                    <div className="flex items-center gap-2 text-xs font-bold text-slate-900 dark:text-white">
+                      <FileText className="w-4 h-4 text-sky-600 dark:text-sky-400 shrink-0" />
+                      <span>صياغة كتاب أو مذكرة رسمية</span>
+                    </div>
+                    <p className="mt-1.5 text-xs text-slate-500 dark:text-slate-400 leading-relaxed">
+                      إعداد كتب ومذكرات إدارية رسمية متماسكة مع زر طباعة مباشرة كمذكرة معتمدة.
+                    </p>
+                  </button>
+
+                  <button
+                    type="button"
+                    disabled={isSendingChat}
+                    onClick={() => fileInputRef.current?.click()}
+                    className="text-right p-4 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 hover:border-emerald-400 dark:hover:border-emerald-700 transition-colors cursor-pointer group"
+                  >
+                    <div className="flex items-center gap-2 text-xs font-bold text-slate-900 dark:text-white">
+                      <FileUp className="w-4 h-4 text-violet-600 dark:text-violet-400 shrink-0" />
+                      <span>تحليل قرار أو تعميم (صورة / PDF)</span>
+                    </div>
+                    <p className="mt-1.5 text-xs text-slate-500 dark:text-slate-400 leading-relaxed">
+                      أرفق صورة تعميم أو ملف PDF لاستخراج الخلاصة والأرقام والإجراء المطلوب فوراً.
+                    </p>
+                  </button>
+
+                  <button
+                    type="button"
+                    disabled={isSendingChat}
+                    onClick={() =>
+                      void handleSendMessage(
+                        'أضف موعد اجتماع مراجعة كشوف الدوام غداً الساعة 10 صباحاً، واحسب موعد انصرافي لحضور الساعة 07:30.'
+                      )
+                    }
+                    className="text-right p-4 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 hover:border-emerald-400 dark:hover:border-emerald-700 transition-colors cursor-pointer group"
+                  >
+                    <div className="flex items-center gap-2 text-xs font-bold text-slate-900 dark:text-white">
+                      <CalendarClock className="w-4 h-4 text-amber-600 dark:text-amber-400 shrink-0" />
+                      <span>تنفيذ مهمة أو موعد أو بصمة</span>
+                    </div>
+                    <p className="mt-1.5 text-xs text-slate-500 dark:text-slate-400 leading-relaxed">
+                      تسجيل مهمة إدارية أو موعد اجتماع أو بصمة دوام وحساب وقت الانصراف مباشرة.
+                    </p>
+                  </button>
+                </div>
+              </div>
+            )}
+
+            {/* Conversation Messages */}
+            {hasUserMessages &&
+              activeSession?.messages
+                .filter((m) => !m.id.startsWith('welcome_'))
+                .map((msg) => {
+                  const isUser = msg.role === 'user';
+                  return (
+                    <div
+                      key={msg.id}
+                      className={`flex flex-col ${isUser ? 'items-start' : 'items-end'}`}
+                    >
+                      <div
+                        className={`max-w-[94%] sm:max-w-[85%] rounded-2xl px-4 py-3.5 ${
+                          isUser
+                            ? 'bg-emerald-600 text-white'
+                            : msg.isError
+                            ? 'bg-rose-50/90 dark:bg-rose-950/30 border border-rose-200 dark:border-rose-900/70 text-rose-900 dark:text-rose-200'
+                            : 'bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 text-slate-900 dark:text-slate-100'
+                        }`}
+                      >
+                        <div
+                          className={`flex items-center justify-between gap-4 text-[11px] mb-1.5 tabular-nums ${
+                            isUser
+                              ? 'text-emerald-100'
+                              : msg.isError
+                              ? 'text-rose-700 dark:text-rose-300'
+                              : 'text-slate-500 dark:text-slate-400'
+                          }`}
+                        >
+                          <span className="font-bold">
+                            {isUser ? activeUser.name : 'المستشار التنفيذي'}
+                          </span>
+                          <span className="font-mono">{msg.timestamp}</span>
+                        </div>
+
+                        {/* User Attachment Chip */}
+                        {msg.attachmentMeta && (
+                          <div className="mb-2 px-2.5 py-1.5 rounded-lg bg-white/15 border border-white/20 flex items-center gap-2 text-xs">
+                            {msg.attachmentMeta.mimeType === 'application/pdf' ? (
+                              <FileText className="w-3.5 h-3.5 shrink-0" />
+                            ) : (
+                              <ImageIcon className="w-3.5 h-3.5 shrink-0" />
+                            )}
+                            <span className="truncate font-semibold">
+                              {msg.attachmentMeta.fileName}
+                            </span>
+                            {msg.attachmentMeta.sizeBytes ? (
+                              <span className="font-mono tabular-nums text-[11px] opacity-80 shrink-0">
+                                ({formatBytesArabic(msg.attachmentMeta.sizeBytes)})
+                              </span>
+                            ) : null}
+                          </div>
+                        )}
+
+                        {isUser ? (
+                          <p className="text-sm leading-relaxed whitespace-pre-wrap">{msg.text}</p>
+                        ) : msg.isError ? (
+                          <div className="space-y-2.5">
+                            <p className="text-xs sm:text-sm leading-relaxed">{msg.text}</p>
+                            {msg.retryPrompt && (
+                              <button
+                                type="button"
+                                disabled={isSendingChat}
+                                onClick={() => void handleSendMessage(msg.retryPrompt)}
+                                className="h-7 px-3 rounded-lg bg-rose-600 hover:bg-rose-700 text-white text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+                              >
+                                <RotateCcw className="w-3.5 h-3.5" />
+                                <span>إعادة المحاولة</span>
+                              </button>
+                            )}
+                          </div>
+                        ) : (
+                          renderMessageContent(msg.text)
+                        )}
+
+                        {/* Executed Action Receipt Cards */}
+                        {msg.executedActions && msg.executedActions.length > 0 && (
+                          <div className="mt-3 pt-3 border-t border-slate-200 dark:border-slate-800 space-y-2">
+                            {msg.executedActions.map((act) => {
+                              const hasWarning =
+                                act.presenceRecord &&
+                                act.presenceRecord.isWithinAllowedWindow === false;
+                              return (
+                                <div
+                                  key={act.id}
+                                  className={`p-3 rounded-xl border text-xs flex items-start justify-between gap-2 ${
+                                    hasWarning
+                                      ? 'bg-amber-50/80 dark:bg-amber-950/30 border-amber-300 dark:border-amber-800'
+                                      : 'bg-emerald-50/80 dark:bg-emerald-950/30 border-emerald-200 dark:border-emerald-800/70'
+                                  }`}
+                                >
+                                  <div className="flex items-start gap-2 min-w-0">
+                                    {hasWarning ? (
+                                      <AlertTriangle className="w-4 h-4 text-amber-600 dark:text-amber-400 shrink-0 mt-0.5" />
+                                    ) : (
+                                      <CheckCircle2 className="w-4 h-4 text-emerald-600 dark:text-emerald-400 shrink-0 mt-0.5" />
+                                    )}
+                                    <div className="min-w-0">
+                                      <p className="font-bold text-slate-900 dark:text-white">
+                                        {act.title}
+                                      </p>
+                                      <p className="text-[11px] text-slate-600 dark:text-slate-300 mt-0.5 tabular-nums">
+                                        {act.summary}
+                                      </p>
+                                    </div>
+                                  </div>
+
+                                  {act.targetTab && act.targetTab !== 'aiAssistant' && (
+                                    <button
+                                      type="button"
+                                      onClick={() => onNavigateTab(act.targetTab as TabType)}
+                                      className="h-7 px-2.5 rounded-lg bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-emerald-700 dark:text-emerald-300 text-[11px] font-bold inline-flex items-center gap-1 hover:bg-emerald-50 dark:hover:bg-slate-700 transition-colors cursor-pointer whitespace-nowrap shrink-0"
+                                    >
+                                      <span>فتح القسم</span>
+                                      <ArrowUpLeft className="w-3 h-3" />
+                                    </button>
+                                  )}
+                                </div>
+                              );
+                            })}
+                          </div>
+                        )}
+
+                        {/* Quiet Message Utility Bar (Copy · Print Official Memo · Listen) */}
+                        {!isUser && !msg.isError && (
+                          <div className="mt-3 pt-2 border-t border-slate-100 dark:border-slate-800 flex flex-wrap items-center justify-end gap-1.5 text-[11px]">
+                            <button
+                              type="button"
+                              onClick={() => handleOpenPrintMemo(msg.text)}
+                              className="h-7 px-2 rounded-md text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white hover:bg-slate-100 dark:hover:bg-slate-800 inline-flex items-center gap-1 font-semibold transition-colors cursor-pointer whitespace-nowrap"
+                            >
+                              <Printer className="w-3.5 h-3.5 text-sky-600 dark:text-sky-400" />
+                              <span>طباعة كمذكرة رسمية</span>
+                            </button>
+
+                            <button
+                              type="button"
+                              onClick={() => void handleToggleSpeech(msg.text, msg.id)}
+                              className={`h-7 px-2 rounded-md inline-flex items-center gap-1 font-semibold transition-colors cursor-pointer whitespace-nowrap ${
+                                playingAudioId === msg.id
+                                  ? 'bg-rose-600 text-white'
+                                  : 'text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white hover:bg-slate-100 dark:hover:bg-slate-800'
+                              }`}
+                            >
+                              {playingAudioId === msg.id && audioPlaybackState === 'loading' ? (
+                                <RefreshCw className="w-3.5 h-3.5 animate-spin" />
+                              ) : playingAudioId === msg.id ? (
+                                <VolumeX className="w-3.5 h-3.5" />
+                              ) : (
+                                <Volume2 className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400" />
+                              )}
+                              <span>
+                                {playingAudioId === msg.id ? 'إيقاف الصوت' : 'استماع'}
+                              </span>
+                            </button>
+
+                            <button
+                              type="button"
+                              onClick={() => handleCopyText(msg.text, msg.id)}
+                              className="h-7 px-2 rounded-md text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white hover:bg-slate-100 dark:hover:bg-slate-800 inline-flex items-center gap-1 font-semibold transition-colors cursor-pointer whitespace-nowrap"
+                            >
+                              {copiedId === msg.id ? (
+                                <Check className="w-3.5 h-3.5 text-emerald-600" />
+                              ) : (
+                                <Copy className="w-3.5 h-3.5" />
+                              )}
+                              <span>{copiedId === msg.id ? 'تم النسخ' : 'نسخ'}</span>
+                            </button>
+                          </div>
+                        )}
+                      </div>
+                    </div>
+                  );
+                })}
+
+            {isSendingChat && (
+              <div className="flex justify-end">
+                <div className="rounded-2xl px-4 py-3 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 text-xs text-slate-600 dark:text-slate-300 inline-flex items-center gap-2">
+                  <RefreshCw className="w-3.5 h-3.5 text-emerald-600 animate-spin" />
+                  <span>{sendingStatusLabel}</span>
+                </div>
+              </div>
+            )}
+          </div>
+        </div>
+
+        {/* Drag-and-Drop Overlay Hint */}
+        {isDraggingFile && (
+          <div className="absolute inset-0 z-20 bg-emerald-50/90 dark:bg-emerald-950/85 backdrop-blur-[2px] flex items-center justify-center pointer-events-none">
+            <div className="p-6 rounded-2xl border-2 border-dashed border-emerald-500 bg-white dark:bg-slate-900 text-center space-y-1.5">
+              <FileUp className="w-8 h-8 text-emerald-600 dark:text-emerald-400 mx-auto" />
+              <p className="text-sm font-bold text-slate-900 dark:text-white">
+                أفلت الصورة أو ملف PDF هنا للتحليل الفوري
+              </p>
+              <p className="text-xs text-slate-500 dark:text-slate-400">
+                JPG · PNG · WebP · PDF (حتى 10 ميجابايت)
+              </p>
+            </div>
+          </div>
+        )}
+
+        {/* Calm Full-Width Multimodal Composer */}
+        <footer className="px-4 sm:px-6 py-3 border-t border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 shrink-0">
+          <div className="max-w-4xl mx-auto space-y-2">
+            {/* Pending Attachment Preview Chip */}
+            {pendingAttachment && (
+              <div className="flex items-center justify-between gap-2 px-3 py-2 rounded-xl border border-emerald-200 dark:border-emerald-900/60 bg-emerald-50/70 dark:bg-emerald-950/30">
+                <div className="flex items-center gap-2.5 min-w-0">
+                  {pendingAttachment.previewUrl ? (
+                    <img
+                      src={pendingAttachment.previewUrl}
+                      alt={pendingAttachment.fileName}
+                      className="w-9 h-9 rounded-lg object-cover border border-slate-200 dark:border-slate-700 shrink-0"
+                    />
+                  ) : (
+                    <div className="w-9 h-9 rounded-lg bg-rose-100 dark:bg-rose-950/60 text-rose-700 dark:text-rose-300 flex items-center justify-center shrink-0">
+                      <FileText className="w-4 h-4" />
+                    </div>
+                  )}
+                  <div className="min-w-0">
+                    <p className="text-xs font-bold text-slate-900 dark:text-white truncate">
+                      {pendingAttachment.fileName}
+                    </p>
+                    <p className="text-[11px] text-slate-500 dark:text-slate-400 font-mono tabular-nums">
+                      {pendingAttachment.mimeType === 'application/pdf' ? 'PDF' : 'صورة'} ·{' '}
+                      {formatBytesArabic(pendingAttachment.sizeBytes)}
+                    </p>
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setPendingAttachment(null)}
+                  className="p-1.5 rounded-lg text-slate-500 hover:text-rose-600 hover:bg-rose-50 dark:hover:bg-rose-950/40 cursor-pointer shrink-0"
+                  aria-label="إزالة الملف المرفق"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+            )}
+
+            <form
+              onSubmit={(e) => {
+                e.preventDefault();
+                void handleSendMessage();
+              }}
+              className="flex items-end gap-2"
+            >
+              <button
+                type="button"
+                disabled={isSendingChat}
+                onClick={() => fileInputRef.current?.click()}
+                className="w-10 h-10 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 hover:border-emerald-400 text-slate-600 dark:text-slate-300 hover:text-emerald-700 dark:hover:text-emerald-300 flex items-center justify-center transition-colors cursor-pointer shrink-0 disabled:opacity-50"
+                title="إرفاق صورة قرار أو ملف PDF للتحليل"
+                aria-label="إرفاق صورة أو ملف PDF"
+              >
+                <Paperclip className="w-4 h-4" />
+              </button>
+
+              <button
+                type="button"
+                disabled={isSendingChat}
+                onClick={handleToggleVoiceDictation}
+                className={`w-10 h-10 rounded-xl border flex items-center justify-center transition-colors cursor-pointer shrink-0 disabled:opacity-50 ${
+                  isListening
+                    ? 'bg-rose-600 border-rose-600 text-white'
+                    : 'bg-slate-50 dark:bg-slate-800 border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300 hover:border-emerald-400'
+                }`}
+                title={isListening ? 'إيقاف الإملاء الصوتي' : 'إملاء صوتي بالعربية'}
+                aria-label="الإملاء الصوتي"
+              >
+                {isListening ? <MicOff className="w-4 h-4" /> : <Mic className="w-4 h-4" />}
+              </button>
+
+              <textarea
+                ref={textareaRef}
+                rows={1}
+                value={chatInput}
+                onChange={(e) => setChatInput(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter' && !e.shiftKey) {
+                    e.preventDefault();
+                    void handleSendMessage();
+                  }
+                }}
+                placeholder={
+                  isListening
+                    ? 'تحدث الآن... جاري تحويل صوتك إلى نص عربي'
+                    : pendingAttachment
+                    ? 'اكتب سؤالك حول الملف المرفق أو اضغط إرسال للتحليل المباشر...'
+                    : 'اكتب سؤالك في لوائح الخدمة المدنية، أو اطلب كتاباً رسمياً أو مهمة أو بصمة...'
+                }
+                className="flex-1 px-3.5 py-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-xs sm:text-sm text-slate-900 dark:text-white placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-emerald-500/35 focus:border-emerald-500 resize-none leading-relaxed"
+              />
+
+              <button
+                type="submit"
+                disabled={isSendingChat || (!chatInput.trim() && !pendingAttachment)}
+                className="h-10 px-4 rounded-xl bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 text-white text-xs font-bold inline-flex items-center justify-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap shrink-0"
+              >
+                <Send className="w-3.5 h-3.5" />
+                <span>إرسال</span>
+              </button>
+            </form>
+          </div>
+        </footer>
+      </section>
+
+      {/* =================================================================== */}
+      {/* ON-DEMAND SLIDE-OVER: SAVED CONVERSATIONS HISTORY                   */}
+      {/* =================================================================== */}
+      {showHistoryDrawer && (
+        <div
+          className="fixed inset-0 z-50 bg-slate-950/45 backdrop-blur-[1px] flex justify-start print:hidden"
+          onClick={() => setShowHistoryDrawer(false)}
+        >
+          <aside
+            className="w-full max-w-sm h-full bg-white dark:bg-slate-900 border-l border-slate-200 dark:border-slate-800 flex flex-col overflow-hidden"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="p-4 border-b border-slate-200 dark:border-slate-800 space-y-3">
+              <div className="flex items-center justify-between gap-2">
+                <div className="flex items-center gap-2">
+                  <Clock className="w-4 h-4 text-emerald-600 dark:text-emerald-400" />
+                  <h3 className="text-sm font-bold text-slate-900 dark:text-white">
+                    سجل المحادثات المحفوظة
+                  </h3>
+                  <span className="text-xs font-mono tabular-nums text-slate-500">
+                    ({sessions.length})
+                  </span>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setShowHistoryDrawer(false)}
+                  className="p-1.5 rounded-lg text-slate-500 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
+                  aria-label="إغلاق السجل"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+
+              <div className="flex items-center gap-2">
+                <div className="relative flex-1">
+                  <Search className="w-3.5 h-3.5 text-slate-400 absolute right-3 top-1/2 -translate-y-1/2" />
+                  <input
+                    type="text"
+                    value={sessionSearch}
+                    onChange={(e) => setSessionSearch(e.target.value)}
+                    placeholder="بحث في المحادثات..."
+                    className="w-full h-8 pr-8 pl-3 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-xs text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-emerald-500/35"
+                  />
+                </div>
+                <button
+                  type="button"
+                  disabled={isSyncingCloud}
+                  onClick={() => void syncWithCloud(true)}
+                  className="h-8 px-2.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 hover:bg-slate-100 dark:hover:bg-slate-700 text-xs font-semibold text-slate-700 dark:text-slate-200 inline-flex items-center gap-1 cursor-pointer shrink-0 disabled:opacity-60"
+                  title="مزامنة مع السحابة"
+                >
+                  <Cloud className={`w-3.5 h-3.5 text-emerald-600 ${isSyncingCloud ? 'animate-pulse' : ''}`} />
+                  <span>مزامنة</span>
+                </button>
+              </div>
+            </div>
+
+            <div className="flex-1 overflow-y-auto divide-y divide-slate-100 dark:divide-slate-800">
+              {filteredSessions.length === 0 ? (
+                <div className="p-6 text-center text-xs text-slate-500 dark:text-slate-400">
+                  لا توجد محادثات مطابقة لعبارة البحث.
                 </div>
               ) : (
                 filteredSessions.map((sess) => {
                   const isSelected = sess.id === activeSession?.id;
-                  const msgCount = sess.messages.length;
                   const updatedTime = new Date(sess.updatedAt).toLocaleDateString('ar-KW', {
                     month: 'short',
                     day: 'numeric',
                   });
-
                   return (
                     <div
                       key={sess.id}
-                      className={`p-3 flex items-start justify-between gap-2 transition-colors ${
+                      className={`p-3.5 flex items-start justify-between gap-2 transition-colors ${
                         isSelected
                           ? 'bg-emerald-50/70 dark:bg-emerald-950/30'
-                          : 'hover:bg-slate-50 dark:hover:bg-slate-800/50'
+                          : 'hover:bg-slate-50 dark:hover:bg-slate-800/40'
                       }`}
                     >
                       <button
                         type="button"
                         onClick={() => {
                           setActiveSessionId(sess.id);
-                          setShowMobileSessions(false);
+                          setShowHistoryDrawer(false);
                         }}
                         className="flex-1 text-right min-w-0 cursor-pointer"
                       >
@@ -1551,13 +1804,13 @@ export const AiAssistantView: React.FC<AiAssistantViewProps> = ({
                           className={`text-xs truncate ${
                             isSelected
                               ? 'font-bold text-emerald-900 dark:text-emerald-200'
-                              : 'font-medium text-slate-800 dark:text-slate-200'
+                              : 'font-semibold text-slate-800 dark:text-slate-200'
                           }`}
                         >
                           {sess.title}
                         </p>
                         <div className="mt-1 flex items-center gap-1.5 text-[11px] text-slate-500 dark:text-slate-400 tabular-nums">
-                          <span>{msgCount} رسائل</span>
+                          <span>{sess.messages.length} رسائل</span>
                           <span aria-hidden="true">·</span>
                           <span>{updatedTime}</span>
                         </div>
@@ -1566,7 +1819,7 @@ export const AiAssistantView: React.FC<AiAssistantViewProps> = ({
                       <button
                         type="button"
                         onClick={() => handleDeleteSession(sess.id)}
-                        className="p-1.5 rounded-lg text-slate-400 hover:text-rose-600 hover:bg-rose-50 dark:hover:bg-rose-950/40 transition-colors cursor-pointer shrink-0"
+                        className="p-1.5 rounded-lg text-slate-400 hover:text-rose-600 hover:bg-rose-50 dark:hover:bg-rose-950/40 cursor-pointer shrink-0"
                         title="حذف المحادثة"
                         aria-label="حذف المحادثة"
                       >
@@ -1578,999 +1831,206 @@ export const AiAssistantView: React.FC<AiAssistantViewProps> = ({
               )}
             </div>
           </aside>
-
-          {/* Main Executive Chat Canvas */}
-          <div
-            className={`${
-              isCompactFrame ? 'col-span-1' : 'lg:col-span-8 xl:col-span-9'
-            } bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl flex flex-col overflow-hidden h-[560px] sm:h-[620px]`}
-          >
-            {/* Contextual Action Starters Strip */}
-            <div className="px-3.5 py-2.5 border-b border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-900/60 flex items-center gap-1.5 overflow-x-auto scrollbar-none shrink-0">
-              {executiveQuickActions.map((item, idx) => (
-                <button
-                  key={idx}
-                  type="button"
-                  disabled={isSendingChat}
-                  onClick={() => void handleSendMessage(item.prompt)}
-                  className="px-3 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 hover:border-emerald-400 dark:hover:border-emerald-600 hover:text-emerald-700 dark:hover:text-emerald-300 text-slate-700 dark:text-slate-200 text-[11px] font-medium whitespace-nowrap shrink-0 transition-colors cursor-pointer disabled:opacity-50"
-                >
-                  {item.label}
-                </button>
-              ))}
-            </div>
-
-            {/* Messages Stream */}
-            <div
-              ref={chatScrollRef}
-              className="flex-1 overflow-y-auto p-4 space-y-4 bg-slate-50/40 dark:bg-slate-950/30"
-            >
-              {activeSession?.messages.map((msg) => (
-                <div
-                  key={msg.id}
-                  className={`flex flex-col ${
-                    msg.role === 'user' ? 'items-start' : 'items-end'
-                  }`}
-                >
-                  <div
-                    className={`max-w-[92%] sm:max-w-[84%] rounded-2xl p-3.5 sm:p-4 ${
-                      msg.role === 'user'
-                        ? 'bg-emerald-600 text-white'
-                        : 'bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100 border border-slate-200 dark:border-slate-800'
-                    }`}
-                  >
-                    <div
-                      className={`flex items-center justify-between gap-4 text-[11px] mb-1.5 tabular-nums ${
-                        msg.role === 'user'
-                          ? 'text-emerald-100'
-                          : 'text-slate-500 dark:text-slate-400'
-                      }`}
-                    >
-                      <span className="font-bold">
-                        {msg.role === 'user' ? activeUser.name : 'المساعد الذكي التنفيذي'}
-                      </span>
-                      <span>{msg.timestamp}</span>
-                    </div>
-
-                    <div>
-                      {msg.role === 'assistant' ? (
-                        renderMessageContent(msg.text)
-                      ) : (
-                        <p className="text-xs sm:text-[13.5px] leading-relaxed whitespace-pre-wrap">
-                          {msg.text}
-                        </p>
-                      )}
-                    </div>
-
-                    {/* Executed Action Receipt Cards */}
-                    {msg.executedActions && msg.executedActions.length > 0 && (
-                      <div className="mt-3 pt-3 border-t border-slate-200 dark:border-slate-800 space-y-2">
-                        {msg.executedActions.map((act) => {
-                          const hasWarning =
-                            act.presenceRecord &&
-                            act.presenceRecord.isWithinAllowedWindow === false;
-
-                          return (
-                            <div
-                              key={act.id}
-                              className={`p-3 rounded-xl border text-xs ${
-                                hasWarning
-                                  ? 'bg-amber-50/70 dark:bg-amber-950/30 border-amber-300 dark:border-amber-800'
-                                  : 'bg-emerald-50/70 dark:bg-emerald-950/30 border-emerald-200 dark:border-emerald-800/70'
-                              }`}
-                            >
-                              <div className="flex items-start justify-between gap-2">
-                                <div className="flex items-start gap-2 min-w-0">
-                                  {hasWarning ? (
-                                    <AlertTriangle className="w-4 h-4 text-amber-600 dark:text-amber-400 shrink-0 mt-0.5" />
-                                  ) : (
-                                    <CheckCircle2 className="w-4 h-4 text-emerald-600 dark:text-emerald-400 shrink-0 mt-0.5" />
-                                  )}
-                                  <div className="min-w-0">
-                                    <p className="font-bold text-slate-900 dark:text-white">
-                                      {act.title}
-                                    </p>
-                                    <p className="text-[11px] text-slate-600 dark:text-slate-300 mt-0.5 tabular-nums">
-                                      {act.summary}
-                                    </p>
-                                  </div>
-                                </div>
-
-                                {act.targetTab && act.targetTab !== 'aiAssistant' && (
-                                  <button
-                                    type="button"
-                                    onClick={() =>
-                                      onNavigateTab(act.targetTab as TabType)
-                                    }
-                                    className="px-2.5 py-1 rounded-lg bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-emerald-700 dark:text-emerald-300 text-[11px] font-bold flex items-center gap-1 hover:bg-emerald-50 dark:hover:bg-slate-700 transition-colors cursor-pointer whitespace-nowrap shrink-0"
-                                  >
-                                    <span>فتح القسم</span>
-                                    <ArrowUpLeft className="w-3 h-3" />
-                                  </button>
-                                )}
-
-                                {act.type === 'create_support_ticket' && act.supportTicket && (
-                                  <button
-                                    type="button"
-                                    onClick={() => {
-                                      setSelectedTicket(act.supportTicket || null);
-                                      setSection('archive');
-                                    }}
-                                    className="px-2.5 py-1 rounded-lg bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-emerald-700 dark:text-emerald-300 text-[11px] font-bold flex items-center gap-1 hover:bg-emerald-50 dark:hover:bg-slate-700 transition-colors cursor-pointer whitespace-nowrap shrink-0"
-                                  >
-                                    <span>عرض التذكرة</span>
-                                    <ArrowUpLeft className="w-3 h-3" />
-                                  </button>
-                                )}
-                              </div>
-                            </div>
-                          );
-                        })}
-                      </div>
-                    )}
-
-                    {/* Suggested Prompts */}
-                    {msg.suggestedPrompts && msg.suggestedPrompts.length > 0 && (
-                      <div className="mt-3 pt-2.5 border-t border-slate-100 dark:border-slate-800 flex flex-wrap gap-1.5">
-                        {msg.suggestedPrompts.map((prompt, pIdx) => (
-                          <button
-                            key={pIdx}
-                            type="button"
-                            disabled={isSendingChat}
-                            onClick={() => void handleSendMessage(prompt)}
-                            className="px-2.5 py-1 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 hover:border-emerald-400 text-slate-700 dark:text-slate-200 text-[11px] font-medium cursor-pointer transition-colors text-right"
-                          >
-                            {prompt}
-                          </button>
-                        ))}
-                      </div>
-                    )}
-
-                    {/* Assistant Utility Bar: Read Aloud & Copy */}
-                    {msg.role === 'assistant' && (
-                      <div className="mt-2.5 pt-2 border-t border-slate-100 dark:border-slate-800 flex items-center justify-end gap-2 text-[11px]">
-                        <button
-                          type="button"
-                          onClick={() => void handleToggleSpeech(msg.text, msg.id)}
-                          title={playingAudioId === msg.id ? 'إيقاف الاستماع' : 'استماع للرد باللغة العربية'}
-                          className={`px-2.5 py-1 rounded-md flex items-center gap-1 font-medium transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
-                            playingAudioId === msg.id
-                              ? 'bg-rose-600 text-white'
-                              : 'text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white hover:bg-slate-100 dark:hover:bg-slate-800'
-                          }`}
-                        >
-                          {playingAudioId === msg.id && audioPlaybackState === 'loading' ? (
-                            <RefreshCw className="w-3.5 h-3.5 animate-spin" />
-                          ) : playingAudioId === msg.id ? (
-                            <VolumeX className="w-3.5 h-3.5" />
-                          ) : (
-                            <Volume2 className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400" />
-                          )}
-                          <span>
-                            {playingAudioId === msg.id
-                              ? audioPlaybackState === 'loading'
-                                ? 'جاري التحضير...'
-                                : 'إيقاف الصوت'
-                              : 'استماع بالعربية'}
-                          </span>
-                        </button>
-
-                        <button
-                          type="button"
-                          onClick={() => handleCopyText(msg.text, msg.id)}
-                          className="px-2 py-1 rounded-md text-slate-500 hover:text-slate-900 dark:hover:text-white hover:bg-slate-100 dark:hover:bg-slate-800 flex items-center gap-1 font-medium transition-colors cursor-pointer"
-                        >
-                          {copiedId === msg.id ? (
-                            <Check className="w-3.5 h-3.5 text-emerald-600" />
-                          ) : (
-                            <Copy className="w-3.5 h-3.5" />
-                          )}
-                          <span>{copiedId === msg.id ? 'تم النسخ' : 'نسخ'}</span>
-                        </button>
-                      </div>
-                    )}
-                  </div>
-                </div>
-              ))}
-
-              {isSendingChat && (
-                <div className="flex justify-end">
-                  <div className="rounded-2xl px-4 py-3 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 text-xs text-slate-600 dark:text-slate-300 flex items-center gap-2">
-                    <RefreshCw className="w-3.5 h-3.5 text-emerald-600 animate-spin" />
-                    <span>جاري فحص السجلات وتنفيذ الطلب...</span>
-                  </div>
-                </div>
-              )}
-            </div>
-
-            {aiServiceNotice && (
-              <div className="px-3.5 py-2 border-t border-amber-200 dark:border-amber-800/70 bg-amber-50/90 dark:bg-amber-950/40 text-amber-900 dark:text-amber-200 text-[11px] flex items-center justify-between gap-2 shrink-0">
-                <div className="flex items-center gap-2 min-w-0">
-                  <AlertTriangle className="w-3.5 h-3.5 text-amber-600 dark:text-amber-400 shrink-0" />
-                  <span className="leading-snug">{aiServiceNotice}</span>
-                </div>
-                <button
-                  type="button"
-                  onClick={() => setAiServiceNotice(null)}
-                  className="text-amber-700 dark:text-amber-300 hover:text-amber-900 cursor-pointer shrink-0"
-                  aria-label="إغلاق التنبيه"
-                >
-                  <X className="w-3.5 h-3.5" />
-                </button>
-              </div>
-            )}
-
-            {/* Composer Input Bar */}
-            <form
-              onSubmit={(e) => {
-                e.preventDefault();
-                void handleSendMessage();
-              }}
-              className="p-3 border-t border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 flex items-center gap-2 shrink-0"
-            >
-              <button
-                type="button"
-                onClick={handleToggleVoiceDictation}
-                className={`w-10 h-10 rounded-xl flex items-center justify-center border transition-colors cursor-pointer shrink-0 ${
-                  isListening
-                    ? 'bg-rose-600 border-rose-600 text-white'
-                    : 'bg-slate-50 dark:bg-slate-800 border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300 hover:border-emerald-400'
-                }`}
-                title={isListening ? 'إيقاف الإملاء الصوتي' : 'إملاء صوتي باللغة العربية'}
-                aria-label="الإملاء الصوتي"
-              >
-                {isListening ? <MicOff className="w-4 h-4" /> : <Mic className="w-4 h-4" />}
-              </button>
-
-              <input
-                type="text"
-                value={chatInput}
-                onChange={(e) => setChatInput(e.target.value)}
-                placeholder={
-                  isListening
-                    ? 'تحدث الآن... جاري تحويل صوتك إلى نص'
-                    : 'اكتب استفسارك أو أمرك التنفيذي (مثال: أضف مهمة مراجعة الكشوف غداً أو احسب موعد انصرافي)...'
-                }
-                className="flex-1 px-3.5 py-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-xs sm:text-sm text-slate-900 dark:text-white placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-emerald-500/40"
-              />
-
-              <button
-                type="submit"
-                disabled={isSendingChat || !chatInput.trim()}
-                className="px-4 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 text-white text-xs font-bold flex items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap shrink-0"
-              >
-                <Send className="w-3.5 h-3.5" />
-                <span>إرسال</span>
-              </button>
-            </form>
-          </div>
         </div>
       )}
 
-      {/* ===================================================================== */}
-      {/* SECTION 1B: KUWAIT CIVIL SERVICE COMMISSION (CSC) LAW REFERENCE       */}
-      {/* ===================================================================== */}
-      {section === 'laws' && (
-        <section className="space-y-4">
-          {/* Search & Category Filter Card */}
-          <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-4 sm:p-5 space-y-3.5">
-            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
-              <div>
-                <h3 className="text-sm sm:text-base font-bold text-slate-900 dark:text-white">
-                  موسوعة قوانين ولوائح ديوان الخدمة المدنية الكويتي
-                </h3>
-                <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
-                  المرسوم بالقانون رقم 15 لسنة 1979 ونظام الخدمة المدنية وقرارات مجلس الخدمة المدنية وتعاميم العاصمة
-                </p>
-              </div>
-              <span className="text-xs font-mono tabular-nums text-slate-500 dark:text-slate-400 shrink-0">
-                المواد المعروضة: {filteredLaws.length} / {KUWAIT_CSC_LAWS.length}
-              </span>
-            </div>
-
-            <div className="relative">
-              <Search className="w-4 h-4 text-slate-400 absolute right-3.5 top-1/2 -translate-y-1/2" />
-              <input
-                type="text"
-                value={lawSearch}
-                onChange={(e) => setLawSearch(e.target.value)}
-                placeholder="ابحث برقم المادة أو الموضوع (مثال: مادة 81، مرضية، وضع، ذوي إعاقة، دوام مرن، أعمال ممتازة، عقوبات، استقالة)..."
-                className="w-full pr-10 pl-10 py-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-xs sm:text-sm text-slate-900 dark:text-white placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-emerald-500/40"
-              />
-              {lawSearch && (
+      {/* =================================================================== */}
+      {/* ON-DEMAND MODAL: KUWAIT CSC LAWS QUICK REFERENCE                    */}
+      {/* =================================================================== */}
+      {showLawsModal && (
+        <div
+          className="fixed inset-0 z-50 bg-slate-950/50 backdrop-blur-[1px] flex items-center justify-center p-4 print:hidden"
+          onClick={() => setShowLawsModal(false)}
+        >
+          <div
+            className="w-full max-w-3xl max-h-[85vh] bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl flex flex-col overflow-hidden"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="p-4 border-b border-slate-200 dark:border-slate-800 space-y-3">
+              <div className="flex items-center justify-between gap-2">
+                <div className="flex items-center gap-2">
+                  <BookOpen className="w-4 h-4 text-emerald-600 dark:text-emerald-400" />
+                  <h3 className="text-sm sm:text-base font-bold text-slate-900 dark:text-white">
+                    مرجع قوانين ولوائح ديوان الخدمة المدنية الكويتي
+                  </h3>
+                  <span className="text-xs font-mono tabular-nums text-slate-500">
+                    ({KUWAIT_CSC_LAWS.length})
+                  </span>
+                </div>
                 <button
                   type="button"
-                  onClick={() => setLawSearch('')}
-                  className="absolute left-3 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600 cursor-pointer"
-                  aria-label="مسح البحث"
+                  onClick={() => setShowLawsModal(false)}
+                  className="p-1.5 rounded-lg text-slate-500 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
                 >
                   <X className="w-4 h-4" />
                 </button>
-              )}
-            </div>
+              </div>
 
-            {/* Category Filter Strip */}
-            <div className="flex items-center gap-1.5 overflow-x-auto pb-1 scrollbar-none">
-              <button
-                type="button"
-                onClick={() => setLawCategoryFilter('all')}
-                className={`px-3 py-1.5 rounded-lg text-xs font-bold border transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
-                  lawCategoryFilter === 'all'
-                    ? 'bg-emerald-600 border-emerald-600 text-white'
-                    : 'bg-slate-50 dark:bg-slate-800 border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-300 hover:border-emerald-400'
-                }`}
-              >
-                جميع المحاور ({KUWAIT_CSC_LAWS.length})
-              </button>
-              {CSC_LAW_CATEGORIES.map((cat) => {
-                const count = KUWAIT_CSC_LAWS.filter((l) => l.category === cat.id).length;
-                const active = lawCategoryFilter === cat.id;
-                return (
-                  <button
-                    key={cat.id}
-                    type="button"
-                    onClick={() => setLawCategoryFilter(cat.id)}
-                    className={`px-3 py-1.5 rounded-lg text-xs font-bold border transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
-                      active
-                        ? 'bg-emerald-600 border-emerald-600 text-white'
-                        : 'bg-slate-50 dark:bg-slate-800 border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-300 hover:border-emerald-400'
-                    }`}
-                  >
-                    {cat.shortTitleAr} ({count})
-                  </button>
-                );
-              })}
-            </div>
-          </div>
-
-          {/* Laws Grid */}
-          {filteredLaws.length === 0 ? (
-            <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-8 text-center space-y-2.5">
-              <p className="text-xs sm:text-sm font-bold text-slate-700 dark:text-slate-300">
-                لم يتم العثور على مادة قانونية مطابقة لعبارة "{lawSearch}".
-              </p>
-              <div className="flex items-center justify-center gap-2">
-                <button
-                  type="button"
-                  onClick={() => {
-                    setLawSearch('');
-                    setLawCategoryFilter('all');
-                  }}
-                  className="px-3.5 py-2 rounded-xl border border-slate-200 dark:border-slate-700 text-xs font-bold text-slate-700 dark:text-slate-200 cursor-pointer"
+              <div className="flex flex-col sm:flex-row gap-2">
+                <div className="relative flex-1">
+                  <Search className="w-3.5 h-3.5 text-slate-400 absolute right-3 top-1/2 -translate-y-1/2" />
+                  <input
+                    type="text"
+                    value={lawSearch}
+                    onChange={(e) => setLawSearch(e.target.value)}
+                    placeholder="ابحث بالمادة أو الموضوع (مثل: مرضية، 81، أعمال ممتازة، دوام مرن)..."
+                    className="w-full h-9 pr-9 pl-3 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-xs text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-emerald-500/35"
+                  />
+                </div>
+                <select
+                  value={lawCategoryFilter}
+                  onChange={(e) => setLawCategoryFilter(e.target.value as CscLawCategoryId | 'all')}
+                  className="h-9 px-3 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-xs font-semibold text-slate-700 dark:text-slate-200"
                 >
-                  عرض جميع القوانين
-                </button>
-                {lawSearch.trim() && (
-                  <button
-                    type="button"
-                    onClick={() => {
-                      const q = lawSearch.trim();
-                      setSection('chat');
-                      void handleSendMessage(q);
-                    }}
-                    className="px-3.5 py-2 rounded-xl bg-emerald-600 text-white text-xs font-bold cursor-pointer"
-                  >
-                    اسأل المساعد الذكي مباشرة
-                  </button>
-                )}
+                  <option value="all">جميع التصنيفات</option>
+                  {CSC_LAW_CATEGORIES.map((cat) => (
+                    <option key={cat.id} value={cat.id}>
+                      {cat.shortTitleAr}
+                    </option>
+                  ))}
+                </select>
               </div>
             </div>
-          ) : (
-            <div
-              className={`grid gap-4 ${
-                isCompactFrame ? 'grid-cols-1' : 'grid-cols-1 md:grid-cols-2'
-              }`}
-            >
-              {filteredLaws.map((entry) => {
-                const catMeta = CSC_LAW_CATEGORIES.find((c) => c.id === entry.category);
-                const fullFormatted = formatCscLawCitationReply(entry);
 
-                return (
-                  <article
-                    key={entry.id}
-                    className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-4 sm:p-5 flex flex-col justify-between gap-3.5"
-                  >
-                    <div className="space-y-3">
-                      <div className="border-b border-slate-100 dark:border-slate-800 pb-2.5 space-y-1">
-                        <div className="flex items-center justify-between gap-2 text-[11px] text-emerald-700 dark:text-emerald-400 font-bold">
-                          <span>{catMeta?.titleAr}</span>
-                        </div>
-                        <h4 className="text-sm font-bold text-slate-900 dark:text-white leading-snug">
-                          {entry.title}
+            <div className="flex-1 overflow-y-auto divide-y divide-slate-200 dark:divide-slate-800">
+              {filteredCscLaws.length === 0 ? (
+                <div className="p-8 text-center text-xs text-slate-500 dark:text-slate-400">
+                  لا توجد مواد مطابقة لعبارة البحث الحالية.
+                </div>
+              ) : (
+                filteredCscLaws.map((law) => (
+                  <div key={law.id} className="p-4 space-y-2">
+                    <div className="flex items-start justify-between gap-3">
+                      <div className="min-w-0">
+                        <h4 className="text-sm font-bold text-slate-900 dark:text-white">
+                          {law.title}
                         </h4>
-                        <p className="text-[11px] font-mono text-slate-500 dark:text-slate-400 leading-relaxed">
-                          {entry.articleRef}
+                        <p className="text-[11px] font-semibold text-emerald-700 dark:text-emerald-400 mt-0.5">
+                          {law.articleRef}
                         </p>
                       </div>
-
-                      <div className="space-y-1">
-                        <p className="text-[11px] font-bold text-slate-600 dark:text-slate-400">
-                          الخلاصة القانونية:
-                        </p>
-                        <p className="text-xs text-slate-800 dark:text-slate-200 leading-relaxed">
-                          {entry.summary}
-                        </p>
-                      </div>
-
-                      <div className="p-3 rounded-xl bg-slate-50 dark:bg-slate-800/70 border border-slate-200/80 dark:border-slate-800 space-y-1">
-                        <p className="text-[11px] font-bold text-slate-700 dark:text-slate-300">
-                          الضوابط والمدد الحاسمة:
-                        </p>
-                        <ul className="space-y-1 text-[11.5px] text-slate-700 dark:text-slate-300 tabular-nums">
-                          {entry.keyNumbers.map((kn, kIdx) => (
-                            <li key={kIdx} className="flex items-start gap-1.5">
-                              <span className="text-emerald-600 dark:text-emerald-400 font-bold">•</span>
-                              <span>{kn}</span>
-                            </li>
-                          ))}
-                        </ul>
-                      </div>
-
-                      <div className="space-y-1">
-                        <p className="text-[11px] font-bold text-slate-600 dark:text-slate-400">
-                          خطوات التنفيذ المباشرة:
-                        </p>
-                        <ol className="space-y-1 text-[11.5px] text-slate-700 dark:text-slate-300 leading-relaxed">
-                          {entry.executionSteps.map((step, sIdx) => (
-                            <li key={sIdx} className="flex items-start gap-1.5">
-                              <span className="font-mono font-bold text-emerald-700 dark:text-emerald-400 shrink-0">
-                                {sIdx + 1}.
-                              </span>
-                              <span>{step}</span>
-                            </li>
-                          ))}
-                        </ol>
-                      </div>
-                    </div>
-
-                    <div className="pt-2.5 border-t border-slate-100 dark:border-slate-800 flex items-center justify-between gap-2">
                       <button
                         type="button"
                         onClick={() => {
-                          setSection('chat');
-                          void handleSendMessage(entry.suggestedQuestion);
+                          setShowLawsModal(false);
+                          void handleSendMessage(law.suggestedQuestion);
                         }}
-                        className="px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold flex items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap shrink-0"
+                        className="h-7 px-2.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold whitespace-nowrap shrink-0 cursor-pointer"
                       >
-                        <Bot className="w-3.5 h-3.5" />
-                        <span>استشارة المساعد حول المادة</span>
-                      </button>
-
-                      <button
-                        type="button"
-                        onClick={() => handleCopyText(fullFormatted, `law_${entry.id}`)}
-                        className="px-3 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 hover:bg-slate-100 text-xs font-bold text-slate-700 dark:text-slate-200 flex items-center gap-1.5 cursor-pointer whitespace-nowrap shrink-0"
-                      >
-                        {copiedId === `law_${entry.id}` ? (
-                          <Check className="w-3.5 h-3.5 text-emerald-600" />
-                        ) : (
-                          <Copy className="w-3.5 h-3.5" />
-                        )}
-                        <span>{copiedId === `law_${entry.id}` ? 'تم النسخ' : 'نسخ المادة'}</span>
+                        اسأل المستشار
                       </button>
                     </div>
-                  </article>
-                );
-              })}
-            </div>
-          )}
-        </section>
-      )}
-
-      {/* ===================================================================== */}
-      {/* SECTION 2: OFFICIAL MEMORANDUM / SUPPORT TICKET SUBMISSION            */}
-      {/* ===================================================================== */}
-      {section === 'new_ticket' && (
-        <section className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-4 sm:p-6 space-y-5">
-          <div className="border-b border-slate-200 dark:border-slate-800 pb-3.5">
-            <h3 className="text-sm sm:text-base font-bold text-slate-900 dark:text-white">
-              توثيق مذكرة أو تذكرة استفسار رسمية
-            </h3>
-            <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
-              يصدر النظام رقماً مرجعياً رسمياً ورداً قانونياً وإجرائياً مفصلاً ويحفظه تلقائياً في أرشيفك السحابي
-            </p>
-          </div>
-
-          {/* Templates */}
-          <div className="space-y-2">
-            <p className="text-xs font-bold text-slate-700 dark:text-slate-300">
-              نماذج استفسارات رسمية جاهزة للتعبئة السريعة:
-            </p>
-            <div className="grid grid-cols-1 md:grid-cols-3 gap-2.5">
-              {officialTemplates.map((tmpl, idx) => (
-                <button
-                  key={idx}
-                  type="button"
-                  onClick={() => {
-                    setTicketTitle(tmpl.title);
-                    setTicketCategory(tmpl.cat);
-                    setTicketDescription(tmpl.desc);
-                  }}
-                  className="p-3 rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-800/50 hover:border-emerald-400 dark:hover:border-emerald-600 text-right transition-colors cursor-pointer"
-                >
-                  <p className="text-xs font-bold text-slate-900 dark:text-white line-clamp-2">
-                    {tmpl.title}
-                  </p>
-                  <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-1">
-                    {tmpl.cat}
-                  </p>
-                </button>
-              ))}
-            </div>
-          </div>
-
-          {ticketFormError && (
-            <div className="p-3 rounded-xl bg-rose-50 dark:bg-rose-950/40 border border-rose-200 dark:border-rose-800 text-rose-700 dark:text-rose-200 text-xs font-medium">
-              {ticketFormError}
-            </div>
-          )}
-
-          <form onSubmit={handleSubmitOfficialTicket} className="space-y-4">
-            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-              <div>
-                <label className="block text-xs font-bold text-slate-700 dark:text-slate-300 mb-1.5">
-                  التصنيف الإداري
-                </label>
-                <select
-                  value={ticketCategory}
-                  onChange={(e) => setTicketCategory(e.target.value as IssueCategory)}
-                  className="w-full px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-xs text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-emerald-500/40"
-                >
-                  <option value="دوام وبصمة والدوام المرن">دوام وبصمة والدوام المرن</option>
-                  <option value="استفسارات إدارية ولوائح الخدمة">استفسارات إدارية ولوائح الخدمة</option>
-                  <option value="الميدان التربوي والمدارس والأنصبة">الميدان التربوي والمدارس والأنصبة</option>
-                  <option value="مشاكل فنية وتقنية بالمنظومة">مشاكل فنية وتقنية بالمنظومة</option>
-                  <option value="مقترحات وملاحظات عامة">مقترحات وملاحظات عامة</option>
-                </select>
-              </div>
-
-              <div>
-                <label className="block text-xs font-bold text-slate-700 dark:text-slate-300 mb-1.5">
-                  درجة الأهمية
-                </label>
-                <select
-                  value={ticketPriority}
-                  onChange={(e) => setTicketPriority(e.target.value as 'high' | 'medium' | 'low')}
-                  className="w-full px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-xs text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-emerald-500/40"
-                >
-                  <option value="high">عاجلة</option>
-                  <option value="medium">متوسطة</option>
-                  <option value="low">عادية</option>
-                </select>
-              </div>
-
-              <div>
-                <label className="block text-xs font-bold text-slate-700 dark:text-slate-300 mb-1.5">
-                  مركز العمل / الإدارة
-                </label>
-                <input
-                  type="text"
-                  value={ticketWorkplace}
-                  onChange={(e) => setTicketWorkplace(e.target.value)}
-                  className="w-full px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-xs text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-emerald-500/40"
-                />
-              </div>
-            </div>
-
-            <div>
-              <label className="block text-xs font-bold text-slate-700 dark:text-slate-300 mb-1.5">
-                عنوان المذكرة أو المشكلة
-              </label>
-              <input
-                type="text"
-                value={ticketTitle}
-                onChange={(e) => setTicketTitle(e.target.value)}
-                placeholder="مثال: طلب إفادة رسمية بشأن احتساب فترة التواجد مع الاستئذان الصباحي"
-                className="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-xs sm:text-sm text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-emerald-500/40"
-              />
-            </div>
-
-            <div>
-              <label className="block text-xs font-bold text-slate-700 dark:text-slate-300 mb-1.5">
-                النص التفصيلي للمذكرة أو الاستفسار
-              </label>
-              <textarea
-                rows={5}
-                value={ticketDescription}
-                onChange={(e) => setTicketDescription(e.target.value)}
-                placeholder="اكتب كافة التفاصيل والوقائع ليتم تحليلها وإصدار الرد النظامي المعتمد..."
-                className="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-xs sm:text-sm text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-emerald-500/40"
-              />
-            </div>
-
-            <div className="flex items-center justify-end gap-2 pt-2">
-              <button
-                type="button"
-                onClick={() => {
-                  setTicketTitle('');
-                  setTicketDescription('');
-                  setTicketFormError(null);
-                }}
-                className="px-4 py-2.5 rounded-xl border border-slate-200 dark:border-slate-700 text-xs font-bold text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors cursor-pointer whitespace-nowrap"
-              >
-                مسح الحقول
-              </button>
-
-              <button
-                type="submit"
-                disabled={isSubmittingTicket}
-                className="px-5 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 disabled:opacity-60 text-white text-xs font-bold flex items-center gap-2 transition-colors cursor-pointer whitespace-nowrap"
-              >
-                {isSubmittingTicket ? (
-                  <>
-                    <RefreshCw className="w-4 h-4 animate-spin" />
-                    <span>جاري إصدار الرد المعتمد وحفظه سحابياً...</span>
-                  </>
-                ) : (
-                  <>
-                    <FileText className="w-4 h-4" />
-                    <span>إصدار التذكرة الرسمية والرد الفوري</span>
-                  </>
-                )}
-              </button>
-            </div>
-          </form>
-        </section>
-      )}
-
-      {/* ===================================================================== */}
-      {/* SECTION 3: CLOUD SUPPORT TICKETS ARCHIVE & OFFICIAL PRINT VIEW        */}
-      {/* ===================================================================== */}
-      {section === 'archive' && (
-        <div
-          className={`grid gap-4 ${
-            isCompactFrame ? 'grid-cols-1' : 'grid-cols-1 lg:grid-cols-12'
-          }`}
-        >
-          {/* Tickets List Column */}
-          <div
-            className={`${
-              isCompactFrame ? 'col-span-1' : 'lg:col-span-5'
-            } bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl flex flex-col overflow-hidden max-h-[640px]`}
-          >
-            <div className="p-3.5 border-b border-slate-200 dark:border-slate-800 space-y-2.5">
-              <div className="relative">
-                <Search className="w-3.5 h-3.5 text-slate-400 absolute right-3 top-1/2 -translate-y-1/2" />
-                <input
-                  type="text"
-                  value={ticketSearch}
-                  onChange={(e) => setTicketSearch(e.target.value)}
-                  placeholder="بحث بالرقم المرجعي أو الموضوع..."
-                  className="w-full pr-8 pl-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-xs text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-emerald-500/40"
-                />
-              </div>
-
-              <select
-                value={ticketCategoryFilter}
-                onChange={(e) => setTicketCategoryFilter(e.target.value)}
-                className="w-full px-3 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-xs text-slate-700 dark:text-slate-200"
-              >
-                <option value="all">جميع التصنيفات ({tickets.length})</option>
-                <option value="دوام وبصمة والدوام المرن">دوام وبصمة والدوام المرن</option>
-                <option value="استفسارات إدارية ولوائح الخدمة">استفسارات إدارية ولوائح الخدمة</option>
-                <option value="الميدان التربوي والمدارس والأنصبة">الميدان التربوي والمدارس والأنصبة</option>
-                <option value="مشاكل فنية وتقنية بالمنظومة">مشاكل فنية وتقنية بالمنظومة</option>
-                <option value="مقترحات وملاحظات عامة">مقترحات وملاحظات عامة</option>
-              </select>
-            </div>
-
-            <div className="flex-1 overflow-y-auto divide-y divide-slate-100 dark:divide-slate-800">
-              {filteredTickets.length === 0 ? (
-                <div className="p-8 text-center space-y-3">
-                  <p className="text-xs text-slate-500 dark:text-slate-400">
-                    لا توجد تذاكر رسمية مطابقة حالياً في الأرشيف.
-                  </p>
-                  <button
-                    type="button"
-                    onClick={() => setSection('new_ticket')}
-                    className="px-3.5 py-2 rounded-xl bg-emerald-600 text-white text-xs font-bold cursor-pointer"
-                  >
-                    توثيق أول مذكرة رسمية
-                  </button>
-                </div>
-              ) : (
-                filteredTickets.map((tkt) => {
-                  const isSelected = selectedTicket?.id === tkt.id;
-                  return (
-                    <div
-                      key={tkt.id}
-                      onClick={() => setSelectedTicket(tkt)}
-                      className={`p-3.5 cursor-pointer transition-colors ${
-                        isSelected
-                          ? 'bg-emerald-50/70 dark:bg-emerald-950/30'
-                          : 'hover:bg-slate-50 dark:hover:bg-slate-800/50'
-                      }`}
-                    >
-                      <div className="flex items-center justify-between gap-2 text-[11px] text-slate-500 dark:text-slate-400 font-mono tabular-nums">
-                        <span className="font-bold text-emerald-700 dark:text-emerald-400">
-                          {tkt.referenceNumber}
-                        </span>
-                        <span>
-                          {new Date(tkt.createdAt).toLocaleDateString('ar-KW', {
-                            year: 'numeric',
-                            month: 'short',
-                            day: 'numeric',
-                          })}
-                        </span>
-                      </div>
-                      <p className="text-xs font-bold text-slate-900 dark:text-white mt-1 line-clamp-2">
-                        {tkt.title}
-                      </p>
-                      <div className="mt-1.5 flex items-center gap-1.5 text-[11px] text-slate-500 dark:text-slate-400">
-                        <span>{tkt.category}</span>
-                        {tkt.followUps && tkt.followUps.length > 0 && (
-                          <>
-                            <span aria-hidden="true">·</span>
-                            <span className="tabular-nums">{tkt.followUps.length} متابعات</span>
-                          </>
-                        )}
-                      </div>
-                    </div>
-                  );
-                })
-              )}
-            </div>
-          </div>
-
-          {/* Ticket Details & Follow-up Column */}
-          <div
-            className={`${
-              isCompactFrame ? 'col-span-1' : 'lg:col-span-7'
-            } bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-4 sm:p-5 flex flex-col max-h-[640px] overflow-y-auto`}
-          >
-            {!selectedTicket ? (
-              <div className="my-auto py-12 text-center text-xs text-slate-500 dark:text-slate-400">
-                اختر تذكرة من القائمة لعرض تفاصيلها والرد الرسمي المعتمد.
-              </div>
-            ) : (
-              <div className="space-y-4">
-                <div className="flex flex-wrap items-start justify-between gap-3 pb-3.5 border-b border-slate-200 dark:border-slate-800">
-                  <div>
-                    <div className="flex items-center gap-2 text-xs text-slate-500 dark:text-slate-400 font-mono tabular-nums">
-                      <span className="font-bold text-emerald-700 dark:text-emerald-400">
-                        {selectedTicket.referenceNumber}
-                      </span>
-                      <span aria-hidden="true">·</span>
-                      <span>
-                        {new Date(selectedTicket.createdAt).toLocaleString('ar-KW', {
-                          dateStyle: 'medium',
-                          timeStyle: 'short',
-                        })}
-                      </span>
-                    </div>
-                    <h3 className="text-sm sm:text-base font-bold text-slate-900 dark:text-white mt-1">
-                      {selectedTicket.title}
-                    </h3>
-                    <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
-                      {selectedTicket.userName} · {selectedTicket.category} ·{' '}
-                      {selectedTicket.workplace || selectedTicket.department || 'العاصمة'}
+                    <p className="text-xs text-slate-600 dark:text-slate-300 leading-relaxed">
+                      {law.summary}
                     </p>
                   </div>
-
-                  <div className="flex items-center gap-1.5 shrink-0">
-                    <button
-                      type="button"
-                      onClick={() => setPrintPreviewTicket(selectedTicket)}
-                      className="px-3 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 hover:bg-slate-100 text-xs font-bold text-slate-700 dark:text-slate-200 flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
-                    >
-                      <Printer className="w-3.5 h-3.5 text-emerald-600" />
-                      <span>معاينة وطباعة</span>
-                    </button>
-
-                    <button
-                      type="button"
-                      onClick={() =>
-                        handleCopyText(selectedTicket.aiResponse, `tkt_${selectedTicket.id}`)
-                      }
-                      className="px-3 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 hover:bg-slate-100 text-xs font-bold text-slate-700 dark:text-slate-200 flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
-                    >
-                      {copiedId === `tkt_${selectedTicket.id}` ? (
-                        <Check className="w-3.5 h-3.5 text-emerald-600" />
-                      ) : (
-                        <Copy className="w-3.5 h-3.5" />
-                      )}
-                      <span>{copiedId === `tkt_${selectedTicket.id}` ? 'تم النسخ' : 'نسخ الرد'}</span>
-                    </button>
-
-                    <button
-                      type="button"
-                      onClick={() => handleDeleteTicket(selectedTicket.id)}
-                      className="p-1.5 rounded-lg border border-slate-200 dark:border-slate-700 text-slate-400 hover:text-rose-600 hover:border-rose-300 transition-colors cursor-pointer"
-                      title="حذف التذكرة"
-                    >
-                      <Trash2 className="w-4 h-4" />
-                    </button>
-                  </div>
-                </div>
-
-                {/* Original Issue Description */}
-                <div className="p-3.5 rounded-xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-800">
-                  <p className="text-[11px] font-bold text-slate-500 dark:text-slate-400 mb-1">
-                    نص المذكرة المسجلة:
-                  </p>
-                  <p className="text-xs sm:text-[13px] text-slate-800 dark:text-slate-200 whitespace-pre-wrap leading-relaxed">
-                    {selectedTicket.description}
-                  </p>
-                </div>
-
-                {/* Official AI Response */}
-                <div className="p-4 rounded-xl bg-emerald-50/50 dark:bg-emerald-950/20 border border-emerald-200 dark:border-emerald-800/70">
-                  <div className="flex items-center justify-between mb-2">
-                    <span className="text-xs font-bold text-emerald-900 dark:text-emerald-300">
-                      الرد الإداري والقانوني المعتمد
-                    </span>
-                    <button
-                      type="button"
-                      onClick={() =>
-                        void handleToggleSpeech(
-                          selectedTicket.aiResponse,
-                          `tkt_audio_${selectedTicket.id}`
-                        )
-                      }
-                      title="استماع للرد الرسمي باللغة العربية"
-                      className="text-[11px] font-bold text-emerald-700 dark:text-emerald-400 flex items-center gap-1 cursor-pointer whitespace-nowrap shrink-0"
-                    >
-                      {playingAudioId === `tkt_audio_${selectedTicket.id}` &&
-                      audioPlaybackState === 'loading' ? (
-                        <RefreshCw className="w-3.5 h-3.5 animate-spin" />
-                      ) : playingAudioId === `tkt_audio_${selectedTicket.id}` ? (
-                        <VolumeX className="w-3.5 h-3.5 text-rose-600" />
-                      ) : (
-                        <Volume2 className="w-3.5 h-3.5" />
-                      )}
-                      <span>
-                        {playingAudioId === `tkt_audio_${selectedTicket.id}`
-                          ? audioPlaybackState === 'loading'
-                            ? 'جاري التحضير...'
-                            : 'إيقاف القراءة'
-                          : 'استماع بالعربية'}
-                      </span>
-                    </button>
-                  </div>
-                  {renderMessageContent(selectedTicket.aiResponse)}
-                </div>
-
-                {/* Ticket Follow-ups */}
-                {selectedTicket.followUps && selectedTicket.followUps.length > 0 && (
-                  <div className="space-y-2.5 pt-2">
-                    <h4 className="text-xs font-bold text-slate-700 dark:text-slate-300">
-                      سجل التعقيبات والمتابعة ({selectedTicket.followUps.length}):
-                    </h4>
-                    {selectedTicket.followUps.map((fu) => (
-                      <div
-                        key={fu.id}
-                        className={`p-3 rounded-xl border text-xs ${
-                          fu.sender === 'user'
-                            ? 'bg-slate-50 dark:bg-slate-800/70 border-slate-200 dark:border-slate-700'
-                            : 'bg-white dark:bg-slate-900 border-emerald-200 dark:border-emerald-800/60'
-                        }`}
-                      >
-                        <div className="flex items-center justify-between text-[11px] text-slate-500 mb-1 tabular-nums">
-                          <span className="font-bold">
-                            {fu.sender === 'user' ? selectedTicket.userName : 'المساعد التنفيذي'}
-                          </span>
-                          <span>
-                            {new Date(fu.timestamp).toLocaleTimeString('ar-KW', {
-                              hour: '2-digit',
-                              minute: '2-digit',
-                            })}
-                          </span>
-                        </div>
-                        <p className="whitespace-pre-wrap leading-relaxed text-slate-800 dark:text-slate-200">
-                          {fu.text}
-                        </p>
-                      </div>
-                    ))}
-                  </div>
-                )}
-
-                {/* Add Follow-up Form */}
-                <div className="pt-2 border-t border-slate-200 dark:border-slate-800 flex items-center gap-2">
-                  <input
-                    type="text"
-                    value={followUpInput}
-                    onChange={(e) => setFollowUpInput(e.target.value)}
-                    placeholder="أضف تعقيباً أو استفساراً إضافياً على هذه التذكرة..."
-                    className="flex-1 px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-xs text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-emerald-500/40"
-                  />
-                  <button
-                    type="button"
-                    disabled={isSendingFollowUp || !followUpInput.trim()}
-                    onClick={() => void handleSendTicketFollowUp()}
-                    className="px-3.5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 text-white text-xs font-bold flex items-center gap-1.5 cursor-pointer whitespace-nowrap shrink-0"
-                  >
-                    {isSendingFollowUp ? (
-                      <RefreshCw className="w-3.5 h-3.5 animate-spin" />
-                    ) : (
-                      <Send className="w-3.5 h-3.5" />
-                    )}
-                    <span>تعقيب</span>
-                  </button>
-                </div>
-              </div>
-            )}
+                ))
+              )}
+            </div>
           </div>
         </div>
       )}
 
-      {/* In-Page Official Print Preview Modal (Iframe-Safe — Zero window.open) */}
-      {printPreviewTicket && (
-        <div className="fixed inset-0 z-50 bg-slate-950/75 backdrop-blur-xs flex items-center justify-center p-3 sm:p-6 overflow-y-auto">
-          <div className="bg-white text-slate-900 w-full max-w-3xl rounded-2xl border border-slate-200 shadow-xl overflow-hidden my-auto">
-            <div className="px-5 py-3.5 bg-slate-100 border-b border-slate-200 flex items-center justify-between print:hidden">
-              <span className="text-xs font-bold text-slate-800">
-                معاينة الوثيقة الرسمية للطباعة ({printPreviewTicket.referenceNumber})
-              </span>
+      {/* =================================================================== */}
+      {/* OFFICIAL PRINTABLE MEMO / LETTER SHEET MODAL                        */}
+      {/* =================================================================== */}
+      {printableMemo && (
+        <div
+          className="fixed inset-0 z-50 bg-slate-950/60 backdrop-blur-[1px] flex items-center justify-center p-4 print:static print:bg-white print:p-0"
+          onClick={() => setPrintableMemo(null)}
+        >
+          <div
+            className="w-full max-w-2xl max-h-[90vh] bg-white text-slate-900 border border-slate-200 rounded-2xl flex flex-col overflow-hidden print:max-w-none print:max-h-none print:border-0 print:rounded-none"
+            onClick={(e) => e.stopPropagation()}
+          >
+            {/* Modal Action Header (Hidden in Print) */}
+            <div className="px-4 py-3 border-b border-slate-200 bg-slate-50 flex items-center justify-between gap-2 print:hidden">
+              <div className="flex items-center gap-2 text-xs font-bold text-slate-800">
+                <Printer className="w-4 h-4 text-emerald-600" />
+                <span>معاينة طباعة الكتاب / المذكرة الرسمية</span>
+              </div>
               <div className="flex items-center gap-2">
                 <button
                   type="button"
+                  onClick={() => handleCopyText(printableMemo.body, 'memo_print_copy')}
+                  className="h-8 px-3 rounded-lg border border-slate-300 bg-white hover:bg-slate-50 text-slate-700 text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer"
+                >
+                  {copiedId === 'memo_print_copy' ? (
+                    <Check className="w-3.5 h-3.5 text-emerald-600" />
+                  ) : (
+                    <Copy className="w-3.5 h-3.5" />
+                  )}
+                  <span>{copiedId === 'memo_print_copy' ? 'تم النسخ' : 'نسخ النص'}</span>
+                </button>
+                <button
+                  type="button"
                   onClick={() => window.print()}
-                  className="px-3.5 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold flex items-center gap-1.5 cursor-pointer"
+                  className="h-8 px-3.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer"
                 >
                   <Printer className="w-3.5 h-3.5" />
                   <span>طباعة الآن</span>
                 </button>
                 <button
                   type="button"
-                  onClick={() => setPrintPreviewTicket(null)}
-                  className="px-3 py-1.5 rounded-lg border border-slate-300 bg-white text-slate-700 text-xs font-bold cursor-pointer"
+                  onClick={() => setPrintableMemo(null)}
+                  className="p-1.5 rounded-lg text-slate-500 hover:bg-slate-200 cursor-pointer"
+                  aria-label="إغلاق المعاينة"
                 >
-                  إغلاق
+                  <X className="w-4 h-4" />
                 </button>
               </div>
             </div>
 
-            <div className="p-6 sm:p-8 space-y-5 text-right" dir="rtl">
-              <div className="text-center border-b border-slate-300 pb-4 space-y-1">
-                <p className="text-sm font-bold text-emerald-800">العاصمة</p>
-                <h2 className="text-lg font-bold text-slate-900">
-                  منظومة إنجاز · وثيقة إفادة وتذكرة إدارية رسمية
-                </h2>
-                <p className="text-xs font-mono tabular-nums text-slate-600">
-                  الرقم المرجعي: {printPreviewTicket.referenceNumber} · تاريخ القيد:{' '}
-                  {new Date(printPreviewTicket.createdAt).toLocaleString('ar-KW')}
-                </p>
-              </div>
-
-              <div className="grid grid-cols-2 gap-3 p-4 rounded-xl bg-slate-50 border border-slate-200 text-xs">
-                <div>
-                  <span className="text-slate-500">اسم الموظف: </span>
-                  <strong className="text-slate-900">{printPreviewTicket.userName}</strong>
+            {/* Clean Printable Official Letter Document */}
+            <div className="p-6 sm:p-10 overflow-y-auto space-y-6 bg-white text-slate-900 print:p-6">
+              <div className="flex items-start justify-between gap-4 pb-4 border-b-2 border-slate-900">
+                <div className="space-y-1">
+                  <div className="text-base font-extrabold text-slate-900">
+                    منظومة إنجاز الإدارية
+                  </div>
+                  <div className="text-xs font-semibold text-slate-600">
+                    {activeUser.workplace || activeUser.department || 'منطقة العاصمة التعليمية'}
+                  </div>
                 </div>
-                <div className="tabular-nums">
-                  <span className="text-slate-500">الرقم المدني: </span>
-                  <strong className="font-mono text-slate-900">
-                    {printPreviewTicket.civilId || 'مسجل'}
-                  </strong>
-                </div>
-                <div>
-                  <span className="text-slate-500">المسمى الوظيفي: </span>
-                  <strong className="text-slate-900">
-                    {printPreviewTicket.jobTitle || 'موظف'}
-                  </strong>
-                </div>
-                <div>
-                  <span className="text-slate-500">مركز العمل: </span>
-                  <strong className="text-slate-900">
-                    {printPreviewTicket.workplace || printPreviewTicket.department || 'العاصمة'}
-                  </strong>
+                <div className="text-left text-xs text-slate-600 space-y-0.5 tabular-nums">
+                  <div>التاريخ: {printableMemo.createdAtLabel}</div>
+                  <div>المُعدّ: {activeUser.name}</div>
                 </div>
               </div>
 
-              <div className="space-y-1.5">
-                <h3 className="text-xs font-bold text-slate-900">
-                  موضوع وتفاصيل المذكرة ({printPreviewTicket.category}):
-                </h3>
-                <div className="p-3.5 rounded-xl border border-slate-200 bg-white text-xs leading-relaxed whitespace-pre-wrap">
-                  <p className="font-bold mb-1">{printPreviewTicket.title}</p>
-                  <p>{printPreviewTicket.description}</p>
-                </div>
+              <div className="space-y-1">
+                <label
+                  htmlFor="memo-subject-input"
+                  className="block text-xs font-bold text-slate-500 print:hidden"
+                >
+                  عنوان الموضوع (قابل للتعديل قبل الطباعة)
+                </label>
+                <input
+                  id="memo-subject-input"
+                  type="text"
+                  value={printableMemo.subject}
+                  onChange={(e) =>
+                    setPrintableMemo((prev) => (prev ? { ...prev, subject: e.target.value } : null))
+                  }
+                  className="w-full px-3 py-2 rounded-lg border border-slate-200 text-sm font-bold text-slate-900 focus:outline-none focus:ring-2 focus:ring-emerald-500/30 print:border-0 print:px-0 print:py-0"
+                />
               </div>
 
-              <div className="space-y-1.5">
-                <h3 className="text-xs font-bold text-emerald-900">الرد الرسمي المعتمد:</h3>
-                <div className="p-4 rounded-xl border border-emerald-200 bg-emerald-50/40 text-xs leading-relaxed whitespace-pre-wrap text-slate-900">
-                  {printPreviewTicket.aiResponse}
+              <div className="text-sm leading-8 text-slate-800 whitespace-pre-wrap">
+                {printableMemo.body}
+              </div>
+
+              <div className="pt-8 mt-8 border-t border-slate-200 flex items-end justify-between text-xs text-slate-700">
+                <div className="space-y-1">
+                  <div className="font-bold text-slate-900">{activeUser.name}</div>
+                  <div>{activeUser.jobTitle || 'موظف'}</div>
+                  <div className="text-slate-500">
+                    {activeUser.department || 'منطقة العاصمة التعليمية'}
+                  </div>
+                </div>
+                <div className="text-center space-y-6">
+                  <div className="font-bold text-slate-900">التوقيع والاعتماد</div>
+                  <div className="w-40 border-b border-slate-400" />
                 </div>
               </div>
             </div>

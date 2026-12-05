@@ -3,27 +3,21 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import React, { useState, useEffect, useRef } from 'react';
+import React, { useState, useEffect } from 'react';
 import {
   X,
-  ScanFace,
   Fingerprint,
   CheckCircle2,
   Clock,
   ShieldCheck,
   Building,
   Sparkles,
-  Camera,
-  RefreshCw,
   MapPin,
   Check,
   Smartphone,
   Printer,
   Copy,
   AlertCircle,
-  RotateCw,
-  Eye,
-  Download,
   Bell,
   Volume2,
   Sliders,
@@ -33,12 +27,14 @@ import {
   Calculator,
   Lock,
   Unlock,
+  Square,
 } from 'lucide-react';
 import {
   UserProfile,
   PresenceAttendanceRecord,
   PresenceReminderSettings,
   WorkPunchType,
+  WorkPermissionRecord,
   SchoolStageType,
   ReducedHoursReason,
   ReducedHoursAmount,
@@ -52,12 +48,15 @@ import {
   saveStageReducedHoursPrefs,
   applyPresenceModeAndNotify,
   STAGE_REDUCED_PREFS_EVENT,
+  WORK_PERMISSIONS_UPDATED_EVENT,
+  getTodayWorkPermission,
   isEligiblePresenceExemptionReason,
 } from '../utils/storage.ts';
 import {
   getPresenceProofStatusFromRecord,
   calculatePresenceProofTime,
   calculateFlexibleDeparture,
+  evaluateWorkPermissionPresenceExemption,
   clampCheckOutTimeHHMM,
   clampMorningCheckInTimeHHMM,
   getCheckOutQuickPresets,
@@ -67,6 +66,7 @@ import {
   evaluateManualPresencePunch,
   extractArrivalHHMMFromRecord,
   formatTimeHHMM12Ar,
+  parseHHMMToMinutes,
   EVENING_DEPARTURE_PREVIEW_PRESETS,
   isReducedHoursPresenceExempt,
   calculateStageReducedScheduleAndAbsence,
@@ -75,6 +75,17 @@ import {
   REDUCED_HOURS_REASONS,
   type OptionalPresencePermissionTime,
 } from '../utils/flexibleWorkHours.ts';
+import { QuickWorkPermissionPanel } from './QuickWorkPermissionPanel.tsx';
+import {
+  AttendanceSirenSettings,
+  AttendanceSirenTone,
+  ATTENDANCE_SIREN_UPDATED_EVENT,
+  SIREN_TONE_OPTIONS,
+  attendanceSirenEngine,
+  clearFiredSirenKeysForKindToday,
+  getAttendanceSirenSettings,
+  saveAttendanceSirenSettings,
+} from '../utils/attendanceSiren.ts';
 
 const STAGE_ORDER: SchoolStageType[] = ['رياض أطفال', 'ابتدائي', 'متوسط', 'ثانوي'];
 
@@ -112,7 +123,7 @@ export const PresenceBiometricModal: React.FC<PresenceBiometricModalProps> = ({
   onChangePreviewArrivalTime,
 }) => {
   // Device mode detection (iPhone vs Android)
-  const [deviceMode, setDeviceMode] = useState<'iphone' | 'android'>(() => {
+  const [deviceMode] = useState<'iphone' | 'android'>(() => {
     if (typeof navigator !== 'undefined') {
       const ua = navigator.userAgent || '';
       if (/Android/i.test(ua)) return 'android';
@@ -132,30 +143,37 @@ export const PresenceBiometricModal: React.FC<PresenceBiometricModalProps> = ({
       : 'check_in'
   );
 
-  const [method, setMethod] = useState<'face_id' | 'fingerprint'>('face_id');
-  const [cameraFacing, setCameraFacing] = useState<'user' | 'environment'>('user');
-  const [capturedPhotoUrl, setCapturedPhotoUrl] = useState<string | null>(null);
-  const [isPhotoPreviewOpen, setIsPhotoPreviewOpen] = useState<boolean>(false);
-
   // GPS school/ministry verification
   const [gpsLocationText, setGpsLocationText] = useState<string>(
     'نطاق مقر العمل المعتمد - العاصمة (دقة 3 أمتار)'
   );
   const [isCheckingGps, setIsCheckingGps] = useState<boolean>(false);
 
-  // Scanning states
+  // Verification states
   const [scanStatus, setScanStatus] = useState<'idle' | 'scanning' | 'success'>('idle');
   const [scanProgress, setScanProgress] = useState<number>(0);
-  const [cameraActive, setCameraActive] = useState<boolean>(false);
-  const [isRequestingCamera, setIsRequestingCamera] = useState<boolean>(false);
-  const [cameraError, setCameraError] = useState<string | null>(null);
   const [verifiedRecord, setVerifiedRecord] = useState<PresenceAttendanceRecord | null>(null);
   const [copiedCode, setCopiedCode] = useState<boolean>(false);
 
-  // Tabs: Camera live verification vs Manual check-in vs Presence Mode Calculator vs Reminder settings
+  // Tabs: Instant punch verification vs Manual check-in vs Presence Mode Calculator vs Reminder settings
   const [activeTab, setActiveTab] = useState<'verify' | 'manual' | 'calculator' | 'settings'>(initialTab);
   const [reminderSettings, setReminderSettings] = useState<PresenceReminderSettings>(getPresenceSettings);
   const [settingsSavedToast, setSettingsSavedToast] = useState<boolean>(false);
+  const [sirenSettings, setSirenSettings] = useState<AttendanceSirenSettings>(() =>
+    getAttendanceSirenSettings(activeUser.id)
+  );
+  const [sirenPlayback, setSirenPlayback] = useState(() => attendanceSirenEngine.getState());
+
+  useEffect(() => {
+    setSirenSettings(getAttendanceSirenSettings(activeUser.id));
+    const onSync = () => setSirenSettings(getAttendanceSirenSettings(activeUser.id));
+    window.addEventListener(ATTENDANCE_SIREN_UPDATED_EVENT, onSync);
+    const unsub = attendanceSirenEngine.subscribe(setSirenPlayback);
+    return () => {
+      window.removeEventListener(ATTENDANCE_SIREN_UPDATED_EVENT, onSync);
+      unsub();
+    };
+  }, [activeUser.id]);
 
   // Manual Check-In state with auto-calculation & Morning Permission (07:00 / 07:30 / 08:00) support
   const [manualTime, setManualTime] = useState<string>('07:15');
@@ -257,15 +275,25 @@ export const PresenceBiometricModal: React.FC<PresenceBiometricModalProps> = ({
   const [reducedPrefs, setReducedPrefs] = useState<StageReducedHoursPreferences>(() =>
     getStageReducedHoursPrefs()
   );
+  const [todayPermission, setTodayPermission] = useState<WorkPermissionRecord | null>(() =>
+    getTodayWorkPermission(activeUser.id)
+  );
+  const [isQuickPermOpen, setIsQuickPermOpen] = useState<boolean>(false);
 
   useEffect(() => {
     if (isOpen) {
       setReducedPrefs(getStageReducedHoursPrefs());
+      setTodayPermission(getTodayWorkPermission(activeUser.id));
     }
     const handlePrefsUpdate = () => setReducedPrefs(getStageReducedHoursPrefs());
+    const handlePermUpdate = () => setTodayPermission(getTodayWorkPermission(activeUser.id));
     window.addEventListener(STAGE_REDUCED_PREFS_EVENT, handlePrefsUpdate);
-    return () => window.removeEventListener(STAGE_REDUCED_PREFS_EVENT, handlePrefsUpdate);
-  }, [isOpen]);
+    window.addEventListener(WORK_PERMISSIONS_UPDATED_EVENT, handlePermUpdate);
+    return () => {
+      window.removeEventListener(STAGE_REDUCED_PREFS_EVENT, handlePrefsUpdate);
+      window.removeEventListener(WORK_PERMISSIONS_UPDATED_EVENT, handlePermUpdate);
+    };
+  }, [isOpen, activeUser.id]);
 
   const isReducedPresenceExempt = isReducedHoursPresenceExempt(
     reducedPrefs.reason,
@@ -405,10 +433,6 @@ export const PresenceBiometricModal: React.FC<PresenceBiometricModalProps> = ({
     [manualTime, manualGender, manualHasPermission, manualPermissionStart, reducedPrefs]
   );
 
-  const videoRef = useRef<HTMLVideoElement>(null);
-  const streamRef = useRef<MediaStream | null>(null);
-  const fileInputRef = useRef<HTMLInputElement>(null);
-
   // Metadata helper based on punch type
   const getPunchMeta = (type: WorkPunchType) => {
     switch (type) {
@@ -419,7 +443,7 @@ export const PresenceBiometricModal: React.FC<PresenceBiometricModalProps> = ({
           badge: 'الحضور الصباحي 🟢',
           headerStamp: 'بصمة تسجيل دخول الدوام الرسمي - الحضور الصباحي (معتمدة)',
           codePrefix: 'KW-IN',
-          btnText: 'التقاط الصورة وتسجيل دخول الدوام 🟢',
+          btnText: 'توثيق تسجيل دخول الدوام',
           desc: 'تسجيل الحضور الصباحي المعتمد بديوان الخدمة المدنية والعاصمة',
           timeWindow: '7:00 ص – 8:30 ص',
           successTitle: 'تم تسجيل حضور ودخول الدوام بنجاح ✓',
@@ -436,7 +460,7 @@ export const PresenceBiometricModal: React.FC<PresenceBiometricModalProps> = ({
           badge: 'الانصراف المسائي 🔴',
           headerStamp: 'بصمة تسجيل خروج الدوام الرسمي - الانصراف المسائي (معتمدة)',
           codePrefix: 'KW-OUT',
-          btnText: 'التقاط الصورة وتسجيل خروج الدوام 🔴',
+          btnText: 'توثيق تسجيل خروج الدوام',
           desc: 'تسجيل الانصراف والخروج المعتمد بديوان الخدمة المدنية والعاصمة',
           timeWindow: 'إناث: 1:15 – 2:45 م · ذكور: 1:30 – 3:00 م',
           successTitle: 'تم تسجيل انصراف وخروج الدوام بنجاح ✓',
@@ -454,7 +478,7 @@ export const PresenceBiometricModal: React.FC<PresenceBiometricModalProps> = ({
           badge: 'البصمة الثالثة 🟡 (+2:01)',
           headerStamp: 'بصمة إثبات التواجد اليومي أثناء الدوام الرسمي (معتمدة)',
           codePrefix: 'KW-PRES',
-          btnText: 'التقاط الصورة وإثبات التواجد 📸',
+          btnText: 'توثيق بصمة إثبات التواجد',
           desc: 'إثبات التواجد الإلزامي بعد مرور ساعتين ودقيقة واحدة من تسجيل الحضور الصباحي (+121 دقيقة)',
           timeWindow: 'بعد ساعتين ودقيقة من الحضور',
           successTitle: 'تم إثبات بصمة التواجد بنجاح اليوم ✓',
@@ -469,15 +493,65 @@ export const PresenceBiometricModal: React.FC<PresenceBiometricModalProps> = ({
 
   const punchMeta = getPunchMeta(selectedPunchType);
 
-  // Live presence proof calculation based on today's check-in, morning permission, & reduced hours exemption
+  const checkInArrivalHHMM = React.useMemo(
+    () => extractArrivalHHMMFromRecord(todayPunches?.checkIn),
+    [todayPunches?.checkIn]
+  );
+
+  const todayPermissionEval = React.useMemo(() => {
+    if (!todayPermission) return null;
+    return evaluateWorkPermissionPresenceExemption({
+      type: todayPermission.type,
+      startTime24: todayPermission.startTime24,
+      endTime24: todayPermission.endTime24,
+      arrivalTime24:
+        todayPermission.type === 'morning'
+          ? checkInArrivalHHMM
+          : checkInArrivalHHMM || '07:00',
+    });
+  }, [todayPermission, checkInArrivalHHMM]);
+
+  // Live presence proof calculation based on today's check-in, saved work permission, & reduced hours exemption
   const presenceStatus = React.useMemo(() => {
-    return getPresenceProofStatusFromRecord(
+    const base = getPresenceProofStatusFromRecord(
       todayPunches?.checkIn?.timestamp || null,
       new Date(),
       todayPunches?.checkIn,
       reducedPrefs
     );
-  }, [todayPunches?.checkIn, reducedPrefs]);
+
+    if (todayPermission && todayPermissionEval) {
+      if (todayPermissionEval.isExemptFromPresence) {
+        return {
+          ...base,
+          presenceTargetTimeFormatted: `${todayPermissionEval.presenceWindowRange12Ar} (غير ملزوم)`,
+          presenceWindowRange24: todayPermissionEval.presenceWindowRange24,
+          permissionStart24: todayPermission.startTime24,
+          isReadyForPresence: false,
+          isExemptFromPresence: true,
+          hasMorningPermission: todayPermission.type === 'morning',
+          exemptionReason: todayPermissionEval.reasonAr,
+          remainingMinutes: 0,
+          remainingFormatted: todayPermissionEval.reasonAr,
+          statusBadge: 'غير ملزوم ببصمة التواجد (معفي) ✓',
+          statusColor: 'green' as const,
+        };
+      }
+
+      return {
+        ...base,
+        presenceTargetTimeFormatted: todayPermissionEval.presenceWindowRange12Ar,
+        presenceWindowRange24: todayPermissionEval.presenceWindowRange24,
+        permissionStart24:
+          todayPermission.type === 'morning' ? todayPermission.startTime24 : base.permissionStart24,
+        hasMorningPermission:
+          todayPermission.type === 'morning' ? true : base.hasMorningPermission,
+        statusBadge: base.hasCheckedIn ? base.statusBadge : 'ملزوم ببصمة التواجد',
+      };
+    }
+
+    return base;
+  }, [todayPunches?.checkIn, reducedPrefs, todayPermission, todayPermissionEval]);
 
   // Check-Out Evening Departure calculation synced with Home card (female/male + check-in punch / smart preview)
   const [localCheckOutGender, setLocalCheckOutGender] = useState<'female' | 'male'>(() =>
@@ -515,30 +589,73 @@ export const PresenceBiometricModal: React.FC<PresenceBiometricModalProps> = ({
     }
   };
 
-  const checkInArrivalHHMM = React.useMemo(
-    () => extractArrivalHHMMFromRecord(todayPunches?.checkIn),
-    [todayPunches?.checkIn]
-  );
-  const effectiveCheckOutArrivalHHMM = checkInArrivalHHMM || currentPreviewArrivalTime;
+  const effectiveCheckOutArrivalHHMM =
+    checkInArrivalHHMM ||
+    (todayPermission?.type === 'morning' ? todayPermission.endTime24 : currentPreviewArrivalTime);
 
-  const checkOutDepartureCalc = React.useMemo(
-    () =>
-      calculateFlexibleDeparture(effectiveCheckOutArrivalHHMM, currentCheckOutGender, {
-        hasMorningPermission: todayPunches?.checkIn?.hasMorningPermission,
-        permissionStart: todayPunches?.checkIn?.permissionStartTime || '07:00',
-      }),
-    [
-      effectiveCheckOutArrivalHHMM,
-      currentCheckOutGender,
-      todayPunches?.checkIn?.hasMorningPermission,
-      todayPunches?.checkIn?.permissionStartTime,
-    ]
-  );
+  const checkOutDepartureCalc = React.useMemo(() => {
+    const base = calculateFlexibleDeparture(effectiveCheckOutArrivalHHMM, currentCheckOutGender, {
+      hasMorningPermission:
+        todayPermission?.type === 'morning' || todayPunches?.checkIn?.hasMorningPermission,
+      permissionStart:
+        todayPermission?.type === 'morning'
+          ? todayPermission.startTime24
+          : todayPunches?.checkIn?.permissionStartTime || '07:00',
+      permissionEnd:
+        todayPermission?.type === 'morning' ? todayPermission.endTime24 : undefined,
+      middayPermissionStart:
+        todayPermission?.type === 'midday' ? todayPermission.startTime24 : undefined,
+      middayPermissionEnd:
+        todayPermission?.type === 'midday' ? todayPermission.endTime24 : undefined,
+      eveningPermissionStart:
+        todayPermission?.type === 'evening' ? todayPermission.startTime24 : undefined,
+      eveningPermissionEnd:
+        todayPermission?.type === 'evening' ? todayPermission.endTime24 : undefined,
+    });
+
+    if (todayPermission?.type === 'evening') {
+      const startMin = parseHHMMToMinutes(todayPermission.startTime24, 0);
+      const endMin = parseHHMMToMinutes(todayPermission.endTime24, 0);
+      const deductMin = endMin > startMin ? endMin - startMin : todayPermission.durationHours * 60;
+      if (deductMin > 0) {
+        const baseDepMin = parseHHMMToMinutes(base.departureTime24, 13 * 60 + 15);
+        const adjustedMin = Math.max(9 * 60, baseDepMin - deductMin);
+        const adj24 = `${String(Math.floor(adjustedMin / 60)).padStart(2, '0')}:${String(
+          adjustedMin % 60
+        ).padStart(2, '0')}`;
+        return {
+          ...base,
+          departureTime24: adj24,
+          departureTime12: formatTimeHHMM12Ar(adj24),
+          statusNote: `انصراف مبكر معدّل بسبب استئذان نهاية الدوام (${formatTimeHHMM12Ar(
+            todayPermission.startTime24
+          )} – ${formatTimeHHMM12Ar(todayPermission.endTime24)})`,
+        };
+      }
+    }
+
+    return base;
+  }, [
+    effectiveCheckOutArrivalHHMM,
+    currentCheckOutGender,
+    todayPermission,
+    todayPunches?.checkIn?.hasMorningPermission,
+    todayPunches?.checkIn?.permissionStartTime,
+  ]);
 
   // Manual Check-Out ('تسجيل الخروج والانصراف يدوياً') state & compliance evaluation
   const [manualCheckOutTime, setManualCheckOutTime] = useState<string>(
     () => clampCheckOutTimeHHMM(checkOutDepartureCalc.departureTime24 || '13:30', currentCheckOutGender).clampedTime24
   );
+
+  React.useEffect(() => {
+    if (!todayPunches?.checkOut && checkOutDepartureCalc.departureTime24) {
+      setManualCheckOutTime(
+        clampCheckOutTimeHHMM(checkOutDepartureCalc.departureTime24, currentCheckOutGender)
+          .clampedTime24
+      );
+    }
+  }, [todayPunches?.checkOut, checkOutDepartureCalc.departureTime24, currentCheckOutGender]);
   const [manualCheckOutClampNotice, setManualCheckOutClampNotice] = useState<string | null>(null);
   const [manualCheckOutReason, setManualCheckOutReason] = useState<string>(
     'بصمة جهاز المدرسة / ديوان الوزارة المعتمد للانصراف'
@@ -639,81 +756,6 @@ export const PresenceBiometricModal: React.FC<PresenceBiometricModalProps> = ({
     }
   };
 
-  // Camera start / stop
-  const startCamera = async (facing: 'user' | 'environment' = cameraFacing) => {
-    stopCamera();
-    setCameraError(null);
-    setIsRequestingCamera(true);
-
-    if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
-      setCameraActive(false);
-      setIsRequestingCamera(false);
-      setCameraError('المتصفح لا يدعم البث المباشر. استخدم زر التقاط صورة بكاميرا الهاتف بالأسفل.');
-      return;
-    }
-
-    try {
-      let stream: MediaStream;
-      try {
-        stream = await navigator.mediaDevices.getUserMedia({
-          video: {
-            facingMode: { ideal: facing },
-            width: { ideal: 1280, min: 480 },
-            height: { ideal: 720, min: 480 },
-          },
-          audio: false,
-        });
-      } catch {
-        stream = await navigator.mediaDevices.getUserMedia({
-          video: true,
-          audio: false,
-        });
-      }
-
-      streamRef.current = stream;
-      if (videoRef.current) {
-        videoRef.current.srcObject = stream;
-        videoRef.current.setAttribute('playsinline', 'true');
-        videoRef.current.setAttribute('webkit-playsinline', 'true');
-        videoRef.current.muted = true;
-        try {
-          await videoRef.current.play();
-        } catch (playErr) {
-          console.warn('Video play error:', playErr);
-        }
-      }
-      setCameraActive(true);
-      setCameraError(null);
-    } catch (e: unknown) {
-      console.warn('Presence camera start error:', e);
-      setCameraActive(false);
-      const errName = (e as Error)?.name || '';
-      if (errName === 'NotAllowedError' || errName === 'PermissionDeniedError') {
-        setCameraError(
-          'لم يتم منح إذن الكاميرا. يرجى الضغط على "السماح" من المتصفح أو الضغط على زر "التقاط صورة بكاميرا الهاتف".'
-        );
-      } else {
-        setCameraError('تعذر فتح الكاميرا الحية تلقائياً. اضغط على زر تفعيل الكاميرا أو التقاط صورة بكاميرا الهاتف.');
-      }
-    } finally {
-      setIsRequestingCamera(false);
-    }
-  };
-
-  const stopCamera = () => {
-    if (streamRef.current) {
-      streamRef.current.getTracks().forEach((t) => t.stop());
-      streamRef.current = null;
-    }
-    setCameraActive(false);
-  };
-
-  const handleToggleCameraFacing = () => {
-    const nextFacing = cameraFacing === 'user' ? 'environment' : 'user';
-    setCameraFacing(nextFacing);
-    startCamera(nextFacing);
-  };
-
   // Find record for the selected punch type
   const getRecordForSelectedType = (pType: WorkPunchType): PresenceAttendanceRecord | null => {
     if (todayPunches) {
@@ -739,17 +781,7 @@ export const PresenceBiometricModal: React.FC<PresenceBiometricModalProps> = ({
     setScanStatus('idle');
     setScanProgress(0);
     const existing = getRecordForSelectedType(normalizedType);
-    if (existing) {
-      setVerifiedRecord(existing);
-      setCapturedPhotoUrl(existing.photoUrl || null);
-      stopCamera();
-    } else {
-      setVerifiedRecord(null);
-      setCapturedPhotoUrl(null);
-      if (activeTab === 'verify') {
-        startCamera(cameraFacing);
-      }
-    }
+    setVerifiedRecord(existing || null);
   };
 
   useEffect(() => {
@@ -783,15 +815,8 @@ export const PresenceBiometricModal: React.FC<PresenceBiometricModalProps> = ({
 
       if (existing && initialTab !== 'manual' && initialTab !== 'calculator') {
         setVerifiedRecord(existing);
-        setCapturedPhotoUrl(existing.photoUrl || null);
       } else {
         setVerifiedRecord(null);
-        setCapturedPhotoUrl(null);
-        if (initialTab !== 'manual' && initialTab !== 'settings' && initialTab !== 'calculator') {
-          startCamera(cameraFacing);
-        } else {
-          stopCamera();
-        }
       }
       if (todayPunches?.checkIn) {
         setManualHasPermission(Boolean(todayPunches.checkIn.hasMorningPermission));
@@ -861,10 +886,7 @@ export const PresenceBiometricModal: React.FC<PresenceBiometricModalProps> = ({
       }
 
       setReminderSettings(getPresenceSettings());
-    } else {
-      stopCamera();
     }
-    return () => stopCamera();
   }, [isOpen, initialPunchType, initialTab]);
 
   const handleCheckGps = () => {
@@ -889,190 +911,18 @@ export const PresenceBiometricModal: React.FC<PresenceBiometricModalProps> = ({
     }
   };
 
-  // Create Watermarked Presence Certificate Photo
-  const createWatermarkedPhoto = (imageSource?: HTMLImageElement): string => {
-    try {
-      const canvas = document.createElement('canvas');
-      canvas.width = 480;
-      canvas.height = 480;
-      const ctx = canvas.getContext('2d');
-      if (!ctx) return '';
-
-      // 1. Draw base photo with center-crop
-      if (imageSource) {
-        const sWidth = imageSource.naturalWidth || imageSource.width || 480;
-        const sHeight = imageSource.naturalHeight || imageSource.height || 480;
-        const minDim = Math.min(sWidth, sHeight);
-        const sx = (sWidth - minDim) / 2;
-        const sy = (sHeight - minDim) / 2;
-        ctx.drawImage(imageSource, sx, sy, minDim, minDim, 0, 0, 480, 480);
-      } else if (videoRef.current && cameraActive && videoRef.current.videoWidth > 0) {
-        const vWidth = videoRef.current.videoWidth || 640;
-        const vHeight = videoRef.current.videoHeight || 480;
-        const minV = Math.min(vWidth, vHeight);
-        const vx = (vWidth - minV) / 2;
-        const vy = (vHeight - minV) / 2;
-        if (cameraFacing === 'user') {
-          ctx.translate(480, 0);
-          ctx.scale(-1, 1);
-        }
-        ctx.drawImage(videoRef.current, vx, vy, minV, minV, 0, 0, 480, 480);
-        if (cameraFacing === 'user') {
-          ctx.setTransform(1, 0, 0, 1, 0, 0);
-        }
-      } else {
-        // High-tech Biometric Presence Rendering
-        const grad = ctx.createLinearGradient(0, 0, 480, 480);
-        if (selectedPunchType === 'check_in') {
-          grad.addColorStop(0, '#064e3b');
-          grad.addColorStop(0.5, '#0f172a');
-          grad.addColorStop(1, '#022c22');
-        } else if (selectedPunchType === 'check_out') {
-          grad.addColorStop(0, '#4c0519');
-          grad.addColorStop(0.5, '#0f172a');
-          grad.addColorStop(1, '#1e1b4b');
-        } else {
-          grad.addColorStop(0, '#78350f');
-          grad.addColorStop(0.5, '#0f172a');
-          grad.addColorStop(1, '#022c22');
-        }
-        ctx.fillStyle = grad;
-        ctx.fillRect(0, 0, 480, 480);
-
-        ctx.strokeStyle = 'rgba(16, 185, 129, 0.25)';
-        ctx.lineWidth = 1;
-        for (let i = 20; i < 480; i += 24) {
-          ctx.beginPath();
-          ctx.moveTo(i, 45);
-          ctx.lineTo(i, 385);
-          ctx.stroke();
-          ctx.beginPath();
-          ctx.moveTo(0, i);
-          ctx.lineTo(480, i);
-          ctx.stroke();
-        }
-      }
-
-      // 2. Kuwait Official Header
-      ctx.fillStyle = 'rgba(2, 6, 23, 0.88)';
-      ctx.fillRect(0, 0, 480, 52);
-
-      ctx.fillStyle = '#10b981';
-      ctx.font = 'bold 13px sans-serif';
-      ctx.textAlign = 'right';
-      ctx.fillText('العاصمة · ديوان الخدمة المدنية والعاصمة', 465, 22);
-
-      ctx.fillStyle = '#ffffff';
-      ctx.font = 'bold 11px sans-serif';
-      ctx.fillText(punchMeta.headerStamp, 465, 40);
-
-      // 3. Lower Watermark Info Banner
-      ctx.fillStyle = 'rgba(2, 6, 23, 0.88)';
-      ctx.fillRect(0, 395, 480, 85);
-
-      ctx.fillStyle = '#34d399';
-      ctx.font = 'bold 13px sans-serif';
-      ctx.textAlign = 'right';
-      ctx.fillText(`الموظف: ${activeUser.name}`, 465, 418);
-
-      ctx.fillStyle = '#cbd5e1';
-      ctx.font = '11px sans-serif';
-      ctx.fillText(
-        `المدني: ${activeUser.civilId || activeUser.employeeNumber} · ${activeUser.jobTitle || 'موظف'}`,
-        465,
-        438
-      );
-
-      ctx.fillStyle = '#94a3b8';
-      ctx.font = '10.5px monospace';
-      ctx.fillText(`التوقيت: ${new Date().toLocaleTimeString('ar-KW')} · ${activeUser.department}`, 465, 460);
-
-      // Digital Green/Rose Verified Stamp on bottom left
-      ctx.fillStyle = selectedPunchType === 'check_out' ? '#f43f5e' : '#10b981';
-      ctx.beginPath();
-      ctx.arc(45, 432, 22, 0, Math.PI * 2);
-      ctx.fill();
-
-      ctx.fillStyle = '#020617';
-      ctx.font = 'bold 18px sans-serif';
-      ctx.textAlign = 'center';
-      ctx.fillText('✓', 45, 438);
-
-      return canvas.toDataURL('image/jpeg', 0.85);
-    } catch (e) {
-      console.error('Failed to create presence photo:', e);
-      return '';
-    }
-  };
-
-  const handlePhotoUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
-    if (!file) return;
-
-    const reader = new FileReader();
-    reader.onload = () => {
-      const img = new Image();
-      img.onload = () => {
-        const watermarked = createWatermarkedPhoto(img);
-        setCapturedPhotoUrl(watermarked);
-        stopCamera();
-        setCameraError(null);
-        triggerHaptic([30]);
-        playChime(deviceMode, true);
-      };
-      img.src = reader.result as string;
-    };
-    reader.readAsDataURL(file);
-    e.target.value = '';
-  };
-
-  const handleCaptureLiveSnapshot = () => {
-    if (!videoRef.current || !cameraActive) {
-      startCamera(cameraFacing);
-      return;
-    }
-    const watermarked = createWatermarkedPhoto();
-    if (watermarked) {
-      setCapturedPhotoUrl(watermarked);
-      triggerHaptic([30]);
-      playChime(deviceMode, true);
-    }
-  };
-
-  const handleRetakePhoto = () => {
-    setCapturedPhotoUrl(null);
-    startCamera(cameraFacing);
-  };
-
-  // Verification & Recording
-  const handleStartVerification = async () => {
-    if (!cameraActive && !capturedPhotoUrl) {
-      setCameraError(`⚠️ تنبيه: يلزم تفعيل كاميرا الهاتف والتقاط صورة الموظف لـ ${punchMeta.shortTitle}.`);
-      try {
-        await startCamera(cameraFacing);
-      } catch {
-        fileInputRef.current?.click();
-      }
-      return;
-    }
-
-    if (cameraActive && !capturedPhotoUrl) {
-      const liveSnapshot = createWatermarkedPhoto();
-      if (liveSnapshot) {
-        setCapturedPhotoUrl(liveSnapshot);
-      }
-    }
-
+  // Instant Verification & Recording (without camera)
+  const handleStartVerification = () => {
     setScanStatus('scanning');
-    setScanProgress(20);
+    setScanProgress(25);
 
     if (deviceMode === 'android') {
       triggerHaptic([40]);
     }
 
-    let progress = 20;
+    let progress = 25;
     const interval = setInterval(() => {
-      progress += 25;
+      progress += 35;
       if (progress < 95) {
         setScanProgress(progress);
         if (deviceMode === 'android') {
@@ -1088,9 +938,6 @@ export const PresenceBiometricModal: React.FC<PresenceBiometricModalProps> = ({
           triggerHaptic([50, 70, 50]);
         }
 
-        const photo = capturedPhotoUrl || createWatermarkedPhoto();
-        setCapturedPhotoUrl(photo);
-
         const now = new Date();
         const prefix = punchMeta.codePrefix;
         const verificationCode = `${prefix}-${now.getFullYear()}${(now.getMonth() + 1)
@@ -1105,15 +952,14 @@ export const PresenceBiometricModal: React.FC<PresenceBiometricModalProps> = ({
           jobTitle: activeUser.jobTitle,
           timeFormatted: now.toLocaleTimeString('ar-KW', { hour: '2-digit', minute: '2-digit', second: '2-digit' }),
           dateFormatted: now.toLocaleDateString('ar-KW'),
-          method,
+          method: 'fingerprint',
           deviceInfo:
             deviceMode === 'iphone'
-              ? 'Apple iPhone (iOS Face ID)'
-              : 'Google Android (Android Biometric Prompt)',
+              ? 'توثيق بصمة رقمي معتمد (iOS)'
+              : 'توثيق بصمة رقمي معتمد (Android)',
           gpsLocation: gpsLocationText,
           verificationCode,
           status: 'verified',
-          photoUrl: photo,
           punchType: selectedPunchType,
           isPresenceExempt: Boolean(presenceStatus.isExemptFromPresence),
           presenceExemptionReason: presenceStatus.exemptionReason,
@@ -1134,7 +980,7 @@ export const PresenceBiometricModal: React.FC<PresenceBiometricModalProps> = ({
         setVerifiedRecord(fullRecord);
         onSavePresence(newRecord);
       }
-    }, 220);
+    }, 180);
   };
 
   const handleCopyCode = (code: string) => {
@@ -1217,7 +1063,6 @@ export const PresenceBiometricModal: React.FC<PresenceBiometricModalProps> = ({
     setVerifiedRecord(fullRecord);
     onSavePresence(newRecord);
     setActiveTab('verify');
-    stopCamera();
     playChime(deviceMode, true);
   };
 
@@ -1278,24 +1123,22 @@ export const PresenceBiometricModal: React.FC<PresenceBiometricModalProps> = ({
     setVerifiedRecord(fullRecord);
     onSavePresence(newRecord);
     setActiveTab('verify');
-    stopCamera();
     playChime(deviceMode, true);
   };
 
   const handleSaveManualCheckOut = (e: React.FormEvent) => {
     e.preventDefault();
-    const clamped = clampCheckOutTimeHHMM(manualCheckOutTime, currentCheckOutGender);
-    const [hStr, mStr] = clamped.clampedTime24.split(':');
-    const hour = parseInt(hStr || '13', 10);
-    const minute = parseInt(mStr || '30', 10);
+    const [hStr, mStr] = (manualCheckOutTime || '').split(':');
     const now = new Date();
+    const parsedH = parseInt(hStr || '', 10);
+    const parsedM = parseInt(mStr || '', 10);
+    const hour = isNaN(parsedH) ? now.getHours() : Math.min(23, Math.max(0, parsedH));
+    const minute = isNaN(parsedM) ? now.getMinutes() : Math.min(59, Math.max(0, parsedM));
     const punchDate = new Date(now.getFullYear(), now.getMonth(), now.getDate(), hour, minute, 0);
 
-    const timeFormatted = punchDate.toLocaleTimeString('ar-KW', {
-      hour: '2-digit',
-      minute: '2-digit',
-      hour12: true,
-    });
+    const timeFormatted = formatTimeHHMM12Ar(
+      `${String(hour).padStart(2, '0')}:${String(minute).padStart(2, '0')}`
+    );
     const dateFormatted = punchDate.toLocaleDateString('ar-KW');
     const verificationCode = `KW-MANUAL-OUT-${punchDate.getFullYear()}${(punchDate.getMonth() + 1)
       .toString()
@@ -1333,7 +1176,6 @@ export const PresenceBiometricModal: React.FC<PresenceBiometricModalProps> = ({
     setVerifiedRecord(fullRecord);
     onSavePresence(newRecord);
     setActiveTab('verify');
-    stopCamera();
     playChime(deviceMode, true);
   };
 
@@ -1368,10 +1210,7 @@ export const PresenceBiometricModal: React.FC<PresenceBiometricModalProps> = ({
             </div>
           </div>
           <button
-            onClick={() => {
-              stopCamera();
-              onClose();
-            }}
+            onClick={onClose}
             type="button"
             className="p-2 rounded-xl text-slate-400 hover:text-white hover:bg-slate-900 border border-transparent hover:border-slate-800 transition-colors cursor-pointer shrink-0"
             title="إغلاق"
@@ -1382,7 +1221,7 @@ export const PresenceBiometricModal: React.FC<PresenceBiometricModalProps> = ({
 
         {/* Streamlined Single-Row Stage Target & Mode Switcher */}
         <div className="px-4 py-2.5 sm:px-5 bg-slate-900/60 border-b border-slate-800 flex flex-col md:flex-row md:items-center justify-between gap-2.5 shrink-0">
-          {/* Active Punch Type Selector for Camera / Manual Form */}
+          {/* Active Punch Type Selector for Direct Verification / Manual Form */}
           <div className="inline-flex items-center gap-1 p-1 rounded-xl bg-slate-950 border border-slate-800 overflow-x-auto max-w-full">
             <button
               type="button"
@@ -1429,15 +1268,7 @@ export const PresenceBiometricModal: React.FC<PresenceBiometricModalProps> = ({
               onClick={() => {
                 setActiveTab('verify');
                 const existing = getRecordForSelectedType(selectedPunchType);
-                if (existing) {
-                  setVerifiedRecord(existing);
-                  setCapturedPhotoUrl(existing.photoUrl || null);
-                  stopCamera();
-                } else {
-                  setVerifiedRecord(null);
-                  setCapturedPhotoUrl(null);
-                  startCamera(cameraFacing);
-                }
+                setVerifiedRecord(existing || null);
               }}
               className={`py-1.5 px-2.5 rounded-lg text-xs font-semibold cursor-pointer transition-colors whitespace-nowrap shrink-0 flex items-center gap-1.5 ${
                 activeTab === 'verify'
@@ -1445,15 +1276,12 @@ export const PresenceBiometricModal: React.FC<PresenceBiometricModalProps> = ({
                   : 'text-slate-400 hover:text-slate-200'
               }`}
             >
-              <Camera className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
-              <span>كاميرا البصمة</span>
+              <Fingerprint className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
+              <span>توثيق البصمة</span>
             </button>
             <button
               type="button"
-              onClick={() => {
-                setActiveTab('manual');
-                stopCamera();
-              }}
+              onClick={() => setActiveTab('manual')}
               className={`py-1.5 px-2.5 rounded-lg text-xs font-semibold cursor-pointer transition-colors whitespace-nowrap shrink-0 flex items-center gap-1.5 ${
                 activeTab === 'manual'
                   ? 'bg-slate-800 text-white'
@@ -1465,10 +1293,7 @@ export const PresenceBiometricModal: React.FC<PresenceBiometricModalProps> = ({
             </button>
             <button
               type="button"
-              onClick={() => {
-                setActiveTab('calculator');
-                stopCamera();
-              }}
+              onClick={() => setActiveTab('calculator')}
               className={`py-1.5 px-2.5 rounded-lg text-xs font-semibold cursor-pointer transition-colors whitespace-nowrap shrink-0 flex items-center gap-1.5 ${
                 activeTab === 'calculator'
                   ? 'bg-slate-800 text-white'
@@ -1480,10 +1305,7 @@ export const PresenceBiometricModal: React.FC<PresenceBiometricModalProps> = ({
             </button>
             <button
               type="button"
-              onClick={() => {
-                setActiveTab('settings');
-                stopCamera();
-              }}
+              onClick={() => setActiveTab('settings')}
               className={`py-1.5 px-2.5 rounded-lg text-xs font-semibold cursor-pointer transition-colors whitespace-nowrap shrink-0 flex items-center gap-1.5 ${
                 activeTab === 'settings'
                   ? 'bg-slate-800 text-white'
@@ -1912,6 +1734,100 @@ export const PresenceBiometricModal: React.FC<PresenceBiometricModalProps> = ({
                     }
                     className="w-4 h-4 rounded text-emerald-600 focus:ring-emerald-500"
                   />
+                </div>
+
+                {/* Professional Attendance Alert Tone Control */}
+                <div className="p-3.5 rounded-2xl bg-slate-800/60 border border-slate-700 space-y-3">
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="flex items-center gap-2 min-w-0">
+                      <div className="w-8 h-8 rounded-xl bg-emerald-500/15 text-emerald-400 flex items-center justify-center shrink-0">
+                        <Bell className="w-4 h-4" />
+                      </div>
+                      <div className="min-w-0">
+                        <span className="text-xs font-bold block text-white truncate">
+                          نغمة تنبيه بصمة التواجد والانصراف
+                        </span>
+                        <span className="text-[10.5px] text-slate-400 block truncate">
+                          اختر نغمة مهنية هادئة لتذكيرك في موعد البصمة
+                        </span>
+                      </div>
+                    </div>
+                    <input
+                      type="checkbox"
+                      checked={sirenSettings.presenceEnabled || sirenSettings.checkOutEnabled}
+                      onChange={(e) => {
+                        const enabled = e.target.checked;
+                        attendanceSirenEngine.unlockAudio();
+                        const next = saveAttendanceSirenSettings(activeUser.id, {
+                          ...sirenSettings,
+                          presenceEnabled: enabled,
+                          checkOutEnabled: enabled,
+                        });
+                        setSirenSettings(next);
+                        if (enabled) {
+                          clearFiredSirenKeysForKindToday(activeUser.id, 'presence');
+                          clearFiredSirenKeysForKindToday(activeUser.id, 'checkout');
+                        }
+                      }}
+                      className="w-4 h-4 rounded text-emerald-600 focus:ring-emerald-500 shrink-0"
+                    />
+                  </div>
+
+                  <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2">
+                    <select
+                      aria-label="اختيار نغمة تنبيه البصمة"
+                      value={sirenSettings.presenceTone}
+                      onChange={(e) => {
+                        const tone = e.target.value as AttendanceSirenTone;
+                        const next = saveAttendanceSirenSettings(activeUser.id, {
+                          ...sirenSettings,
+                          presenceTone: tone,
+                          checkOutTone: tone,
+                        });
+                        setSirenSettings(next);
+                      }}
+                      className="flex-1 px-3 py-2 rounded-xl border border-slate-700 bg-slate-900 text-xs text-white font-semibold focus:ring-2 focus:ring-emerald-500 focus:outline-none"
+                    >
+                      {SIREN_TONE_OPTIONS.map((t) => (
+                        <option key={t.id} value={t.id}>
+                          {t.label} — {t.desc}
+                        </option>
+                      ))}
+                    </select>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        attendanceSirenEngine.unlockAudio();
+                        if (sirenPlayback.playing) {
+                          attendanceSirenEngine.stop();
+                        } else {
+                          attendanceSirenEngine.start(
+                            sirenSettings.presenceTone,
+                            sirenSettings.volume,
+                            'test',
+                            'presence'
+                          );
+                        }
+                      }}
+                      className={`px-3.5 py-2 rounded-xl text-xs font-bold flex items-center justify-center gap-1.5 transition-colors cursor-pointer shrink-0 ${
+                        sirenPlayback.playing
+                          ? 'bg-rose-600 hover:bg-rose-500 text-white'
+                          : 'bg-emerald-500 hover:bg-emerald-400 text-slate-950'
+                      }`}
+                    >
+                      {sirenPlayback.playing ? (
+                        <>
+                          <Square className="w-3 h-3 fill-current shrink-0" />
+                          <span>إيقاف الصوت</span>
+                        </>
+                      ) : (
+                        <>
+                          <Volume2 className="w-3.5 h-3.5 shrink-0" />
+                          <span>تجربة النغمة</span>
+                        </>
+                      )}
+                    </button>
+                  </div>
                 </div>
               </div>
 
@@ -2640,22 +2556,6 @@ export const PresenceBiometricModal: React.FC<PresenceBiometricModalProps> = ({
                 </span>
               </div>
 
-              {/* Photo preview */}
-              {verifiedRecord.photoUrl && (
-                <div className="relative rounded-2xl overflow-hidden border border-slate-700 max-h-48 bg-slate-950 flex items-center justify-center">
-                  <img
-                    src={verifiedRecord.photoUrl}
-                    alt={punchMeta.title}
-                    className="w-full h-48 object-cover cursor-pointer"
-                    onClick={() => setIsPhotoPreviewOpen(true)}
-                  />
-                  <div className="absolute bottom-2 left-2 px-2 py-0.5 rounded-full bg-black/70 text-white text-[9px] flex items-center gap-1 font-mono">
-                    <Clock className="w-3 h-3 text-emerald-400" />
-                    <span>{verifiedRecord.timeFormatted}</span>
-                  </div>
-                </div>
-              )}
-
               {/* Details Grid */}
               <div className="grid grid-cols-2 gap-2 text-xs">
                 <div className="bg-slate-950/70 p-3 rounded-2xl border border-slate-800">
@@ -2773,23 +2673,19 @@ export const PresenceBiometricModal: React.FC<PresenceBiometricModalProps> = ({
                   onClick={() => {
                     const wasManual = verifiedRecord.method === 'manual';
                     setVerifiedRecord(null);
-                    setCapturedPhotoUrl(null);
+                    setScanStatus('idle');
+                    setScanProgress(0);
                     if (wasManual) {
                       setActiveTab('manual');
-                    } else {
-                      startCamera(cameraFacing);
                     }
                   }}
                   className="flex-1 py-2.5 rounded-2xl border border-slate-700 bg-slate-800 hover:bg-slate-700 text-slate-300 font-bold text-xs transition-colors cursor-pointer"
                 >
-                  {verifiedRecord.method === 'manual' ? 'تعديل التسجيل اليدوي ✏️' : 'إعادة تسجيل البصمة 🔄'}
+                  {verifiedRecord.method === 'manual' ? 'تعديل التسجيل اليدوي' : 'إعادة تسجيل البصمة'}
                 </button>
                 <button
                   type="button"
-                  onClick={() => {
-                    stopCamera();
-                    onClose();
-                  }}
+                  onClick={onClose}
                   className={`flex-1 py-2.5 rounded-2xl ${punchMeta.activeBg} hover:opacity-95 text-white font-black text-xs transition-colors cursor-pointer shadow-lg`}
                 >
                   تم الاعتماد · إغلاق ✓
@@ -2821,6 +2717,68 @@ export const PresenceBiometricModal: React.FC<PresenceBiometricModalProps> = ({
                     {activeUser.department}
                   </span>
                 </div>
+              </div>
+
+              {/* Quick Permissions & Presence Fingerprint Obligation Strip */}
+              <div className="rounded-2xl border border-slate-800 bg-slate-900/90 overflow-hidden">
+                <div className="px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-2">
+                  <div className="min-w-0 flex items-center gap-2 text-xs">
+                    {presenceStatus.isExemptFromPresence ? (
+                      <ShieldCheck className="w-4 h-4 text-emerald-400 shrink-0" />
+                    ) : (
+                      <Clock className="w-4 h-4 text-amber-400 shrink-0" />
+                    )}
+                    <div className="min-w-0">
+                      <span
+                        className={`font-extrabold ${
+                          presenceStatus.isExemptFromPresence ? 'text-emerald-300' : 'text-amber-300'
+                        }`}
+                      >
+                        {presenceStatus.isExemptFromPresence
+                          ? 'غير ملزوم ببصمة التواجد (معفي)'
+                          : 'ملزوم ببصمة التواجد'}
+                      </span>
+                      {todayPermission ? (
+                        <span className="text-[11px] text-slate-300 mr-2 font-mono tabular-nums">
+                          · إذن ({formatTimeHHMM12Ar(todayPermission.startTime24)} –{' '}
+                          {formatTimeHHMM12Ar(todayPermission.endTime24)})
+                        </span>
+                      ) : (
+                        <span className="text-[11px] text-slate-400 mr-2">
+                          · لا يوجد إذن مسجّل اليوم
+                        </span>
+                      )}
+                    </div>
+                  </div>
+
+                  <button
+                    type="button"
+                    onClick={() => setIsQuickPermOpen((prev) => !prev)}
+                    className="px-2.5 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 text-emerald-300 text-[11px] font-bold transition-colors cursor-pointer whitespace-nowrap shrink-0"
+                  >
+                    {isQuickPermOpen
+                      ? 'إخفاء الأذونات'
+                      : todayPermission
+                      ? 'تعديل الإذن'
+                      : '+ إضافة إذن للبصمة'}
+                  </button>
+                </div>
+
+                {isQuickPermOpen && (
+                  <div className="px-3 pb-3">
+                    <QuickWorkPermissionPanel
+                      userId={activeUser.id}
+                      userName={activeUser.name}
+                      shiftGender={currentCheckOutGender}
+                      arrivalTime24={checkInArrivalHHMM}
+                      existingPermission={todayPermission}
+                      variant="dark"
+                      onSaved={() => setTodayPermission(getTodayWorkPermission(activeUser.id))}
+                      onDeleted={() => setTodayPermission(getTodayWorkPermission(activeUser.id))}
+                      onClose={() => setIsQuickPermOpen(false)}
+                    />
+                  </div>
+                )}
               </div>
 
               {/* Explicit Check-In vs Presence Proof Separation Summary */}
@@ -3070,123 +3028,6 @@ export const PresenceBiometricModal: React.FC<PresenceBiometricModalProps> = ({
                 </div>
               )}
 
-              {/* Phone Camera Mandatory Accreditation Banner */}
-              <div
-                className={`p-3 rounded-2xl border flex items-center justify-between gap-2.5 transition-all ${
-                  capturedPhotoUrl
-                    ? 'bg-emerald-950/70 border-emerald-500/60 text-emerald-200'
-                    : cameraActive
-                    ? 'bg-teal-950/70 border-teal-500/60 text-teal-200'
-                    : 'bg-amber-950/60 border-amber-500/50 text-amber-200'
-                }`}
-              >
-                <div className="flex items-center gap-2.5 min-w-0">
-                  <div
-                    className={`w-8 h-8 rounded-xl flex items-center justify-center shrink-0 shadow-md ${
-                      capturedPhotoUrl
-                        ? 'bg-emerald-500 text-slate-950'
-                        : cameraActive
-                        ? 'bg-teal-500 text-slate-950'
-                        : 'bg-amber-500 text-slate-950 animate-pulse'
-                    }`}
-                  >
-                    <Camera className="w-4 h-4" />
-                  </div>
-                  <div className="min-w-0">
-                    <p className="text-xs font-black truncate">
-                      {capturedPhotoUrl
-                        ? `تم التقاط صورة ${punchMeta.shortTitle} بنجاح ✓`
-                        : cameraActive
-                        ? 'كاميرا الهاتف نشطة ومباشرة (بث حي)'
-                        : 'كاميرا الهاتف: يلزم التفعيل لالتقاط صورة الوجه'}
-                    </p>
-                    <p className="text-[10.5px] text-slate-300">
-                      {capturedPhotoUrl
-                        ? 'الصورة موثقة بختم ديوان الخدمة وتوقيت الدوام المعتمد'
-                        : cameraActive
-                        ? 'وجّه الكاميرا نحو وجهك داخل الإطار للتوثيق'
-                        : 'قرار الخدمة المدنية يلزم التقاط صورة الموظف بالبصمة'}
-                    </p>
-                  </div>
-                </div>
-
-                <div className="flex items-center gap-1.5 shrink-0">
-                  {!cameraActive && !capturedPhotoUrl && (
-                    <button
-                      type="button"
-                      onClick={() => startCamera(cameraFacing)}
-                      disabled={isRequestingCamera}
-                      className="px-3 py-1.5 rounded-xl bg-gradient-to-r from-emerald-500 to-teal-500 hover:from-emerald-400 hover:to-teal-400 text-slate-950 font-black text-xs shadow-md cursor-pointer flex items-center gap-1 active:scale-95 transition-all"
-                    >
-                      <Camera className="w-3.5 h-3.5" />
-                      <span>{isRequestingCamera ? 'جاري الفتح...' : 'تفعيل الكاميرا 📹'}</span>
-                    </button>
-                  )}
-                  {cameraActive && (
-                    <button
-                      type="button"
-                      onClick={handleCaptureLiveSnapshot}
-                      className="px-3 py-1.5 rounded-xl bg-gradient-to-r from-cyan-500 to-emerald-500 hover:from-cyan-400 hover:to-emerald-400 text-slate-950 font-black text-xs shadow-md cursor-pointer flex items-center gap-1 active:scale-95 transition-all"
-                    >
-                      <Camera className="w-3.5 h-3.5" />
-                      <span>التقاط الصورة 📸</span>
-                    </button>
-                  )}
-                  {capturedPhotoUrl && (
-                    <button
-                      type="button"
-                      onClick={handleRetakePhoto}
-                      className="px-2.5 py-1.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-200 font-bold text-[11px] cursor-pointer flex items-center gap-1 transition-colors"
-                    >
-                      <RefreshCw className="w-3 h-3" />
-                      <span>إعادة الالتقاط</span>
-                    </button>
-                  )}
-                </div>
-              </div>
-
-              {/* Camera Controls Bar: Flip Camera & Phone Camera Picker */}
-              <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
-                <button
-                  type="button"
-                  onClick={handleToggleCameraFacing}
-                  className="px-3 py-1.5 rounded-xl border border-slate-700 bg-slate-800 hover:bg-slate-700 text-emerald-400 font-bold flex items-center gap-1.5 transition-colors cursor-pointer text-[11px]"
-                >
-                  <RotateCw className="w-3.5 h-3.5" />
-                  <span>{cameraFacing === 'user' ? 'الكاميرا الأمامية (سيلفي)' : 'الكاميرا الخلفية (المكتب)'}</span>
-                </button>
-
-                <div className="flex items-center gap-1.5 flex-wrap">
-                  <input
-                    ref={fileInputRef}
-                    type="file"
-                    accept="image/*"
-                    capture={cameraFacing === 'user' ? 'user' : 'environment'}
-                    onChange={handlePhotoUpload}
-                    className="hidden"
-                  />
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setActiveTab('manual');
-                      stopCamera();
-                    }}
-                    className="px-3 py-1.5 rounded-xl border border-amber-500/50 bg-amber-950/60 hover:bg-amber-900/80 text-amber-200 font-bold flex items-center gap-1.5 transition-all cursor-pointer text-[11px] shadow-sm active:scale-95"
-                    title="تسجيل يدوي لوقت الحضور واحتساب بصمة التواجد والانصراف"
-                  >
-                    <span>تسجيل يدوي ✍️</span>
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => fileInputRef.current?.click()}
-                    className="px-3 py-1.5 rounded-xl border border-cyan-500/50 bg-cyan-950/60 hover:bg-cyan-900/80 text-cyan-200 font-bold flex items-center gap-1.5 transition-all cursor-pointer text-[11px] shadow-sm active:scale-95"
-                  >
-                    <Smartphone className="w-3.5 h-3.5 text-cyan-400" />
-                    <span>التقاط بكاميرا الهاتف 📱</span>
-                  </button>
-                </div>
-              </div>
-
               {/* GPS Range Indicator */}
               <div className="p-3 rounded-2xl bg-slate-950/80 border border-slate-800 flex items-center justify-between gap-2 text-xs">
                 <div className="flex items-center gap-2 min-w-0">
@@ -3196,7 +3037,7 @@ export const PresenceBiometricModal: React.FC<PresenceBiometricModalProps> = ({
                   <div className="min-w-0">
                     <div className="flex items-center gap-1.5">
                       <span className="font-bold text-slate-200">نطاق العمل الحكومي:</span>
-                      <span className="text-[9.5px] font-bold text-emerald-400 bg-emerald-950/80 px-1.5 py-0.2 rounded border border-emerald-500/30">
+                      <span className="text-[9.5px] font-bold text-emerald-400 bg-emerald-950/80 px-1.5 py-0.5 rounded border border-emerald-500/30">
                         داخل النطاق ✓
                       </span>
                     </div>
@@ -3214,223 +3055,58 @@ export const PresenceBiometricModal: React.FC<PresenceBiometricModalProps> = ({
                 </button>
               </div>
 
-              {/* Camera Error / Permission Notice if applicable */}
-              {cameraError && (
-                <div className="p-3 rounded-2xl bg-amber-950/60 border border-amber-500/50 text-amber-200 text-xs flex items-start gap-2.5">
-                  <AlertCircle className="w-4 h-4 text-amber-400 shrink-0 mt-0.5" />
-                  <div className="space-y-1">
-                    <p className="font-bold">{cameraError}</p>
-                    <div className="flex items-center gap-2 pt-1">
-                      <button
-                        type="button"
-                        onClick={() => startCamera(cameraFacing)}
-                        className="px-2.5 py-1 rounded-lg bg-amber-500 text-slate-950 font-bold text-[10.5px] cursor-pointer"
-                      >
-                        إعادة محاولة فتح الكاميرا 📹
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => fileInputRef.current?.click()}
-                        className="px-2.5 py-1 rounded-lg bg-slate-800 text-slate-200 border border-amber-400/40 font-bold text-[10.5px] cursor-pointer"
-                      >
-                        التقاط صورة بكاميرا الهاتف 📱
-                      </button>
-                    </div>
+              {scanStatus === 'scanning' && (
+                <div className="w-full p-3.5 rounded-2xl bg-slate-900/80 border border-slate-800 space-y-2">
+                  <div className="flex items-center justify-between text-[11px] text-slate-300 font-bold">
+                    <span>جاري توثيق {punchMeta.shortTitle}...</span>
+                    <span className="font-mono text-emerald-400">{scanProgress}%</span>
+                  </div>
+                  <div className="w-full h-2 rounded-full bg-slate-800 overflow-hidden">
+                    <div
+                      className="h-full rounded-full transition-all duration-300 bg-gradient-to-r from-teal-400 to-emerald-400"
+                      style={{ width: `${scanProgress}%` }}
+                    />
                   </div>
                 </div>
               )}
 
-              {/* Biometric Interactive Live Camera Viewport */}
-              <div className="flex flex-col items-center justify-center py-1 space-y-3">
-                <div
-                  className={`relative w-52 h-52 sm:w-56 sm:h-56 rounded-3xl overflow-hidden flex items-center justify-center p-1.5 shadow-2xl transition-all ${
-                    deviceMode === 'iphone'
-                      ? 'rounded-[46px] bg-gradient-to-br from-indigo-500/30 via-slate-900 to-purple-500/30 border-2 border-indigo-400/50 shadow-indigo-950/60'
-                      : 'rounded-[40px] bg-gradient-to-br from-emerald-500/30 via-slate-900 to-teal-500/30 border-2 border-emerald-400/50 shadow-emerald-950/60'
-                  }`}
-                >
-                  {capturedPhotoUrl ? (
-                    <div className="relative w-full h-full">
-                      <img
-                        src={capturedPhotoUrl}
-                        alt="الصورة الملتقطة"
-                        className="w-full h-full object-cover rounded-[36px]"
-                      />
-                      <div className="absolute top-2 right-2 px-2 py-0.5 rounded-full bg-emerald-500/90 text-slate-950 text-[9px] font-black flex items-center gap-1 shadow-md">
-                        <CheckCircle2 className="w-3 h-3" />
-                        <span>معتمدة بالكاميرا</span>
-                      </div>
-                      <button
-                        type="button"
-                        onClick={() => setIsPhotoPreviewOpen(true)}
-                        className="absolute bottom-2 left-2 p-1.5 rounded-full bg-black/60 hover:bg-black/80 text-white text-[10px] flex items-center gap-1 cursor-pointer"
-                        title="تكبير الصورة"
-                      >
-                        <Eye className="w-3 h-3" />
-                      </button>
-                    </div>
-                  ) : cameraActive ? (
-                    <video
-                      ref={videoRef}
-                      playsInline
-                      muted
-                      autoPlay
-                      className={`w-full h-full object-cover ${
-                        cameraFacing === 'user' ? 'scale-x-[-1]' : ''
-                      } ${deviceMode === 'iphone' ? 'rounded-[40px]' : 'rounded-[34px]'}`}
-                    />
-                  ) : (
-                    <div className="w-full h-full bg-slate-950 flex flex-col items-center justify-center relative rounded-[34px] p-3 text-center">
-                      <div className="absolute inset-0 opacity-20 bg-[radial-gradient(#10b981_1px,transparent_1px)] [background-size:12px_12px]" />
-                      <div className="w-14 h-14 rounded-2xl bg-emerald-500/10 border border-emerald-500/30 flex items-center justify-center text-emerald-400 mb-2">
-                        {selectedPunchType === 'check_in' ? (
-                          <LogIn className="w-7 h-7 text-emerald-400" />
-                        ) : selectedPunchType === 'check_out' ? (
-                          <LogOut className="w-7 h-7 text-rose-400" />
-                        ) : (
-                          <Fingerprint className="w-7 h-7 text-amber-400" />
-                        )}
-                      </div>
-                      <span className="text-xs font-black text-slate-200">
-                        {punchMeta.title}
-                      </span>
-                      <p className="text-[10px] text-slate-400 mt-1 max-w-[190px]">
-                        اضغط الزر لتشغيل الكاميرا والتقاط صورة وجه الموظف
-                      </p>
-                      <button
-                        type="button"
-                        onClick={() => startCamera(cameraFacing)}
-                        disabled={isRequestingCamera}
-                        className="mt-2.5 px-3 py-1.5 rounded-xl bg-gradient-to-r from-emerald-500 to-teal-500 hover:from-emerald-400 hover:to-teal-400 text-slate-950 font-black text-xs cursor-pointer shadow-md active:scale-95 transition-all flex items-center gap-1"
-                      >
-                        <Camera className="w-3.5 h-3.5" />
-                        <span>{isRequestingCamera ? 'جاري الفتح...' : 'تفعيل كاميرا الهاتف 📹'}</span>
-                      </button>
-                    </div>
-                  )}
-
-                  {/* Face ID scanning brackets */}
-                  {deviceMode === 'iphone' && !capturedPhotoUrl && cameraActive && (
-                    <div className="absolute inset-3 pointer-events-none rounded-[36px] border-2 border-dashed border-indigo-400/50 flex flex-col justify-between p-1">
-                      <div className="flex justify-between">
-                        <span className="w-4 h-4 border-t-2 border-r-2 border-indigo-400" />
-                        <span className="w-4 h-4 border-t-2 border-l-2 border-indigo-400" />
-                      </div>
-                      <div className="flex justify-between">
-                        <span className="w-4 h-4 border-b-2 border-r-2 border-indigo-400" />
-                        <span className="w-4 h-4 border-b-2 border-l-2 border-indigo-400" />
-                      </div>
-                    </div>
-                  )}
-
-                  {deviceMode === 'android' && !capturedPhotoUrl && cameraActive && (
-                    <div className="absolute inset-2 pointer-events-none rounded-[32px] border border-dashed border-emerald-400/40" />
-                  )}
-
-                  {scanStatus === 'scanning' && (
-                    <div className="absolute inset-x-0 h-1.5 bg-gradient-to-r from-transparent via-emerald-300 to-transparent shadow-[0_0_20px_#34d399] animate-bounce pointer-events-none" />
-                  )}
-                </div>
-
-                {cameraActive && !capturedPhotoUrl && (
+              {/* Direct Punch Documentation Action Row */}
+              {scanStatus !== 'scanning' && (
+                <div className="flex flex-col sm:flex-row items-stretch gap-2.5 pt-1">
                   <button
                     type="button"
-                    onClick={handleCaptureLiveSnapshot}
-                    className="px-4 py-1.5 rounded-xl bg-gradient-to-r from-cyan-500 to-emerald-500 hover:from-cyan-400 hover:to-emerald-400 text-slate-950 font-black text-xs shadow-md cursor-pointer flex items-center gap-1.5 active:scale-95 transition-all"
+                    onClick={handleStartVerification}
+                    className={`flex-1 py-3.5 px-4 rounded-2xl font-black text-xs sm:text-sm flex items-center justify-center gap-2 shadow-xl active:scale-95 transition-all cursor-pointer ${
+                      selectedPunchType === 'check_in'
+                        ? 'bg-gradient-to-r from-emerald-500 via-teal-600 to-emerald-600 hover:from-emerald-400 hover:to-teal-500 text-slate-950 shadow-emerald-950/50'
+                        : selectedPunchType === 'check_out'
+                        ? 'bg-gradient-to-r from-rose-500 via-pink-600 to-red-600 hover:from-rose-400 hover:to-pink-500 text-white shadow-rose-950/50'
+                        : 'bg-gradient-to-r from-amber-500 via-orange-600 to-amber-600 hover:from-amber-400 hover:to-orange-500 text-slate-950 shadow-amber-950/50'
+                    }`}
                   >
-                    <Camera className="w-4 h-4" />
-                    <span>التقاط وتثبيت صورة الوجه الآن 📸</span>
+                    {selectedPunchType === 'check_in' ? (
+                      <LogIn className="w-5 h-5" />
+                    ) : selectedPunchType === 'check_out' ? (
+                      <LogOut className="w-5 h-5" />
+                    ) : (
+                      <Fingerprint className="w-5 h-5" />
+                    )}
+                    <span>{punchMeta.btnText}</span>
                   </button>
-                )}
-
-                {scanStatus === 'scanning' && (
-                  <div className="w-full space-y-1.5">
-                    <div className="flex items-center justify-between text-[11px] text-slate-300 font-bold">
-                      <span>جاري مطابقة بصمة {punchMeta.shortTitle} مع ديوان الخدمة...</span>
-                      <span className="font-mono text-emerald-400">{scanProgress}%</span>
-                    </div>
-                    <div className="w-full h-2 rounded-full bg-slate-800 overflow-hidden">
-                      <div
-                        className="h-full rounded-full transition-all duration-300 bg-gradient-to-r from-teal-400 to-emerald-400"
-                        style={{ width: `${scanProgress}%` }}
-                      />
-                    </div>
-                  </div>
-                )}
-              </div>
-
-              {/* Action Button: Capture & Save in Database */}
-              {scanStatus !== 'scanning' && (
-                <button
-                  type="button"
-                  onClick={handleStartVerification}
-                  className={`w-full py-3.5 rounded-2xl font-black text-xs sm:text-sm flex items-center justify-center gap-2 shadow-xl active:scale-95 transition-all cursor-pointer ${
-                    !cameraActive && !capturedPhotoUrl
-                      ? 'bg-gradient-to-r from-amber-500 to-orange-500 hover:from-amber-400 hover:to-orange-400 text-slate-950 shadow-amber-950/50'
-                      : selectedPunchType === 'check_in'
-                      ? 'bg-gradient-to-r from-emerald-500 via-teal-600 to-emerald-600 hover:from-emerald-400 hover:to-teal-500 text-slate-950 shadow-emerald-950/50'
-                      : selectedPunchType === 'check_out'
-                      ? 'bg-gradient-to-r from-rose-500 via-pink-600 to-red-600 hover:from-rose-400 hover:to-pink-500 text-white shadow-rose-950/50'
-                      : 'bg-gradient-to-r from-amber-500 via-orange-600 to-amber-600 hover:from-amber-400 hover:to-orange-500 text-slate-950 shadow-amber-950/50'
-                  }`}
-                >
-                  <Camera className="w-5 h-5" />
-                  {selectedPunchType === 'check_in' ? (
-                    <LogIn className="w-5 h-5" />
-                  ) : selectedPunchType === 'check_out' ? (
-                    <LogOut className="w-5 h-5" />
-                  ) : (
-                    <Fingerprint className="w-5 h-5" />
-                  )}
-                  <span>
-                    {!cameraActive && !capturedPhotoUrl
-                      ? `تفعيل كاميرا الهاتف والتقاط صورة ${punchMeta.shortTitle} 📸`
-                      : punchMeta.btnText}
-                  </span>
-                </button>
+                  <button
+                    type="button"
+                    onClick={() => setActiveTab('manual')}
+                    className="sm:w-auto py-3 px-4 rounded-2xl border border-slate-700 bg-slate-900 hover:bg-slate-800 text-slate-200 font-bold text-xs flex items-center justify-center gap-1.5 transition-colors cursor-pointer shrink-0"
+                  >
+                    <Clock className="w-4 h-4 text-sky-400" />
+                    <span>تعديل الوقت يدوياً</span>
+                  </button>
+                </div>
               )}
             </>
           )}
         </div>
       </div>
-
-      {/* Enlarged Photo Lightbox Modal */}
-      {isPhotoPreviewOpen && capturedPhotoUrl && (
-        <div className="fixed inset-0 z-60 bg-black/90 backdrop-blur-md flex items-center justify-center p-4">
-          <div className="relative max-w-lg w-full bg-slate-900 rounded-3xl overflow-hidden border border-slate-700 shadow-2xl">
-            <button
-              type="button"
-              onClick={() => setIsPhotoPreviewOpen(false)}
-              className="absolute top-3 right-3 p-2 rounded-full bg-black/60 text-white hover:bg-black transition-colors z-10 cursor-pointer"
-            >
-              <X className="w-5 h-5" />
-            </button>
-            <img
-              src={capturedPhotoUrl}
-              alt="صورة البصمة بدقة كاملة"
-              className="w-full h-auto object-contain max-h-[80vh]"
-            />
-            <div className="p-3 bg-slate-950 flex items-center justify-between text-xs">
-              <span className="font-bold text-emerald-400">
-                صورة {punchMeta.title} المعتمدة بديوان الخدمة المدنية
-              </span>
-              <button
-                type="button"
-                onClick={() => {
-                  const a = document.createElement('a');
-                  a.href = capturedPhotoUrl;
-                  a.download = `kuwait_${selectedPunchType}_proof_${Date.now()}.jpg`;
-                  a.click();
-                }}
-                className="px-3 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white font-bold flex items-center gap-1 cursor-pointer"
-              >
-                <Download className="w-3.5 h-3.5" />
-                <span>تحميل الصورة</span>
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
     </div>
   );
 };

@@ -4,8 +4,9 @@
  */
 
 import React from 'react';
-import { LogOut, X, ShieldAlert, CheckCircle2, User, Lock } from 'lucide-react';
+import { LogOut, X, ShieldAlert } from 'lucide-react';
 import { UserProfile } from '../types.ts';
+import { useLanguage } from '../i18n/LanguageContext.tsx';
 
 interface LogoutConfirmationModalProps {
   isOpen: boolean;
@@ -20,6 +21,8 @@ export const LogoutConfirmationModal: React.FC<LogoutConfirmationModalProps> = (
   onConfirmLogout,
   activeUser,
 }) => {
+  const { t } = useLanguage();
+
   if (!isOpen || !activeUser) return null;
 
   return (
@@ -33,10 +36,10 @@ export const LogoutConfirmationModal: React.FC<LogoutConfirmationModalProps> = (
             </div>
             <div>
               <h3 className="text-sm sm:text-base font-black text-slate-900 dark:text-white">
-                تأكيد تسجيل الخروج
+                {t('تأكيد تسجيل الخروج', 'Confirm Sign Out')}
               </h3>
               <p className="text-[11px] text-slate-500 dark:text-slate-400">
-                نظام إنجاز العاصمة
+                {t('نظام إنجاز العاصمة', 'Injaz Al-Asimah Platform')}
               </p>
             </div>
           </div>
@@ -45,7 +48,7 @@ export const LogoutConfirmationModal: React.FC<LogoutConfirmationModalProps> = (
             onClick={onClose}
             type="button"
             className="w-8 h-8 rounded-xl hover:bg-slate-200 dark:hover:bg-slate-800 text-slate-500 flex items-center justify-center cursor-pointer transition-colors"
-            title="إلغاء"
+            title={t('إلغاء', 'Cancel')}
           >
             <X className="w-4 h-4" />
           </button>
@@ -61,7 +64,7 @@ export const LogoutConfirmationModal: React.FC<LogoutConfirmationModalProps> = (
             </div>
             <div className="min-w-0 flex-1">
               <p className="text-xs font-bold text-slate-500 dark:text-slate-400">
-                الحساب المسجل حالياً:
+                {t('الحساب المسجل حالياً:', 'Currently signed in as:')}
               </p>
               <h4 className="text-sm font-black text-slate-900 dark:text-white truncate">
                 {activeUser.name}
@@ -75,9 +78,17 @@ export const LogoutConfirmationModal: React.FC<LogoutConfirmationModalProps> = (
           <div className="p-3 rounded-2xl bg-amber-50 dark:bg-amber-950/40 border border-amber-300 dark:border-amber-800 text-amber-900 dark:text-amber-200 text-xs flex items-start gap-2.5">
             <ShieldAlert className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" />
             <div className="space-y-0.5 leading-relaxed">
-              <p className="font-bold">هل أنت متأكد من رغبتك في تسجيل الخروج؟</p>
+              <p className="font-bold">
+                {t(
+                  'هل أنت متأكد من رغبتك في تسجيل الخروج؟',
+                  'Are you sure you want to sign out?'
+                )}
+              </p>
               <p className="text-[11px] text-amber-800 dark:text-amber-300 font-normal">
-                سيتم إنهاء جلستك النشطة والعودة إلى شاشة تسجيل الدخول. ستبقى كافة سجلات البصمة والمهام محفوظة بأمان في النظام.
+                {t(
+                  'سيتم إنهاء جلستك النشطة والعودة إلى شاشة تسجيل الدخول. ستبقى كافة سجلات البصمة والمهام محفوظة بأمان في النظام.',
+                  'Your active session will end and return to the sign-in screen. All attendance logs and tasks remain safely saved.'
+                )}
               </p>
             </div>
           </div>
@@ -90,7 +101,7 @@ export const LogoutConfirmationModal: React.FC<LogoutConfirmationModalProps> = (
             onClick={onClose}
             className="px-4 py-2 rounded-xl border border-slate-300 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-700 dark:text-slate-300 font-bold text-xs transition-colors cursor-pointer"
           >
-            إلغاء والعودة
+            {t('إلغاء والعودة', 'Cancel')}
           </button>
           <button
             type="button"
@@ -101,7 +112,7 @@ export const LogoutConfirmationModal: React.FC<LogoutConfirmationModalProps> = (
             className="px-5 py-2 rounded-xl bg-gradient-to-r from-rose-600 to-red-700 hover:from-rose-500 hover:to-red-600 text-white font-black text-xs flex items-center gap-1.5 shadow-md shadow-rose-950/20 active:scale-95 transition-all cursor-pointer"
           >
             <LogOut className="w-4 h-4" />
-            <span>تأكيد تسجيل الخروج 🚪</span>
+            <span>{t('تأكيد تسجيل الخروج', 'Confirm Sign Out')}</span>
           </button>
         </div>
       </div>

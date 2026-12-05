@@ -1,0 +1,68 @@
+workflows:
+  ios-app-store-release:
+    name: Injaz iOS App Store Release
+    max_build_duration: 60
+    instance_type: mac_mini_m2
+    integrations:
+      app_store_connect: InjazAppStoreConnect
+    environment:
+      ios_signing:
+        distribution_type: app_store
+        bundle_identifier: kw.injaz.alasima
+      vars:
+        BUNDLE_ID: kw.injaz.alasima
+        APP_NAME: "إنجـــاز"
+      node: 22
+      xcode: latest
+      cocoapods: default
+    scripts:
+      - name: Install dependencies and build web bundle
+        script: |
+          npm ci
+          npm run build
+      - name: Generate and sync Capacitor iOS project
+        script: |
+          if [ ! -d "ios" ]; then
+            npx cap add ios
+          fi
+          npx cap sync ios
+      - name: Configure iOS Info.plist privacy keys and compliance flags
+        script: |
+          PLIST="ios/App/App/Info.plist"
+          /usr/libexec/PlistBuddy -c "Set :CFBundleDisplayName إنجـــاز" "$PLIST" || /usr/libexec/PlistBuddy -c "Add :CFBundleDisplayName string إنجـــاز" "$PLIST"
+          /usr/libexec/PlistBuddy -c "Set :ITSAppUsesNonExemptEncryption false" "$PLIST" || /usr/libexec/PlistBuddy -c "Add :ITSAppUsesNonExemptEncryption bool false" "$PLIST"
+          /usr/libexec/PlistBuddy -c "Set :NSCameraUsageDescription يستخدم التطبيق الكاميرا فقط لتصوير كشف الدوام والوثائق عند طلب المستخدم." "$PLIST" || /usr/libexec/PlistBuddy -c "Add :NSCameraUsageDescription string يستخدم التطبيق الكاميرا فقط لتصوير كشف الدوام والوثائق عند طلب المستخدم." "$PLIST"
+          /usr/libexec/PlistBuddy -c "Set :NSPhotoLibraryUsageDescription يستخدم التطبيق مكتبة الصور لاختيار صور الكشوفات والنشرات والمرفقات." "$PLIST" || /usr/libexec/PlistBuddy -c "Add :NSPhotoLibraryUsageDescription string يستخدم التطبيق مكتبة الصور لاختيار صور الكشوفات والنشرات والمرفقات." "$PLIST"
+          /usr/libexec/PlistBuddy -c "Set :NSMicrophoneUsageDescription يستخدم التطبيق الميكروفون فقط عند تفعيل الإملاء الصوتي داخل المساعد." "$PLIST" || /usr/libexec/PlistBuddy -c "Add :NSMicrophoneUsageDescription string يستخدم التطبيق الميكروفون فقط عند تفعيل الإملاء الصوتي داخل المساعد." "$PLIST"
+          /usr/libexec/PlistBuddy -c "Set :NSFaceIDUsageDescription يستخدم التطبيق بصمة الوجه لتسجيل الدخول السريع وتأكيد الهوية." "$PLIST" || /usr/libexec/PlistBuddy -c "Add :NSFaceIDUsageDescription string يستخدم التطبيق بصمة الوجه لتسجيل الدخول السريع وتأكيد الهوية." "$PLIST"
+      - name: Generate 1024x1024 App Store Icon from pwa-512x512.png
+        script: |
+          ICON_DEST="ios/App/App/Assets.xcassets/AppIcon.appiconset/AppIcon-512@2x.png"
+          if [ -f "public/pwa-512x512.png" ]; then
+            sips -z 1024 1024 public/pwa-512x512.png --out "$ICON_DEST"
+          fi
+      - name: Set up Xcode code signing
+        script: |
+          xcode-project use-profiles
+      - name: Increment build number and build signed IPA
+        script: |
+          cd ios/App
+          agvtool new-version -all $(($(app-store-connect get-latest-testflight-build-number "$BUNDLE_ID" || echo 0) + 1))
+          cd ../..
+          xcode-project build-ipa \
+            --workspace "ios/App/App.xcworkspace" \
+            --scheme "App"
+    artifacts:
+      - build/ios/ipa/*.ipa
+      - /tmp/xcodebuild_logs/*.log
+    publishing:
+      email:
+        recipients:
+          - ahmadq81987@gmail.com
+        notify:
+          success: true
+          failure: true
+      app_store_connect:
+        auth: integration
+        submit_to_testflight: true
+        submit_to_app_store: false

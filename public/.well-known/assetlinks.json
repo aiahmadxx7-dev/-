@@ -5,9 +5,9 @@
     ],
     "target": {
       "namespace": "android_app",
-      "package_name": "com.alasima.injaz",
+      "package_name": "studio.ai.remix_remix_8636.twa",
       "sha256_cert_fingerprints": [
-        "REPLACE_WITH_YOUR_GOOGLE_PLAY_APP_SIGNING_SHA256_FINGERPRINT"
+        "26:E0:80:91:63:CB:68:E9:68:31:3F:64:16:0A:0B:D7:FD:79:A8:D1:62:46:45:C9:86:CD:AE:6E:EB:9A:FB:B1"
       ]
     }
   }

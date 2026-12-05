@@ -1,0 +1,287 @@
+<!doctype html>
+<html lang="ar" dir="rtl">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>الدعم الفني والمساعدة | منظومة إنجاز - العاصمة</title>
+    <meta
+      name="description"
+      content="مركز الدعم الفني والمساعدة الرسمي لتطبيق منظومة إنجاز — العاصمة (متوافق مع متطلبات Apple App Store)."
+    />
+    <meta name="robots" content="index, follow" />
+    <link rel="icon" type="image/svg+xml" href="/icon.svg" />
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link
+      href="https://fonts.googleapis.com/css2?family=Cairo:wght@400;600;700;800;900&display=swap"
+      rel="stylesheet"
+    />
+    <style>
+      :root {
+        --bg: #f8fafc;
+        --card: #ffffff;
+        --text: #0f172a;
+        --muted: #475569;
+        --border: #e2e8f0;
+        --primary: #059669;
+        --primary-dark: #047857;
+        --primary-soft: #ecfdf5;
+      }
+      @media (prefers-color-scheme: dark) {
+        :root {
+          --bg: #020617;
+          --card: #0f172a;
+          --text: #f8fafc;
+          --muted: #94a3b8;
+          --border: #1e293b;
+          --primary: #10b981;
+          --primary-dark: #34d399;
+          --primary-soft: rgba(16, 185, 129, 0.12);
+        }
+      }
+      * {
+        box-sizing: border-box;
+      }
+      body {
+        margin: 0;
+        padding: 0;
+        background: var(--bg);
+        color: var(--text);
+        font-family: 'Cairo', system-ui, -apple-system, sans-serif;
+        line-height: 1.8;
+      }
+      .container {
+        max-width: 860px;
+        margin: 0 auto;
+        padding: 28px 18px 64px;
+      }
+      .topbar {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 12px;
+        flex-wrap: wrap;
+        margin-bottom: 22px;
+      }
+      .brand {
+        display: flex;
+        align-items: center;
+        gap: 12px;
+      }
+      .brand-badge {
+        width: 44px;
+        height: 44px;
+        border-radius: 12px;
+        background: var(--primary);
+        color: #fff;
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        font-weight: 900;
+        font-size: 20px;
+      }
+      .brand h1 {
+        margin: 0;
+        font-size: 20px;
+        font-weight: 900;
+        line-height: 1.3;
+      }
+      .brand p {
+        margin: 0;
+        font-size: 13px;
+        color: var(--muted);
+      }
+      .nav-actions {
+        display: flex;
+        align-items: center;
+        gap: 8px;
+        flex-wrap: wrap;
+      }
+      .btn {
+        display: inline-flex;
+        align-items: center;
+        gap: 6px;
+        padding: 8px 14px;
+        border-radius: 10px;
+        text-decoration: none;
+        font-weight: 700;
+        font-size: 13px;
+        border: 1px solid var(--border);
+        color: var(--text);
+        background: var(--card);
+      }
+      .btn-primary {
+        background: var(--primary);
+        border-color: var(--primary);
+        color: #fff;
+      }
+      .btn-primary:hover {
+        background: var(--primary-dark);
+      }
+      .card {
+        background: var(--card);
+        border: 1px solid var(--border);
+        border-radius: 18px;
+        padding: 22px 22px;
+        margin-bottom: 16px;
+      }
+      h2 {
+        margin: 0 0 10px;
+        font-size: 17px;
+        font-weight: 800;
+        color: var(--primary);
+      }
+      h3 {
+        margin: 14px 0 4px;
+        font-size: 15px;
+        font-weight: 800;
+      }
+      p {
+        margin: 0 0 10px;
+        font-size: 14.5px;
+      }
+      ul {
+        margin: 6px 0 0;
+        padding-right: 20px;
+      }
+      li {
+        margin-bottom: 6px;
+        font-size: 14px;
+      }
+      .contact-grid {
+        display: grid;
+        grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+        gap: 12px;
+        margin-top: 12px;
+      }
+      .contact-item {
+        background: var(--primary-soft);
+        border: 1px solid rgba(16, 185, 129, 0.3);
+        border-radius: 12px;
+        padding: 14px;
+      }
+      .contact-item strong {
+        display: block;
+        font-size: 13.5px;
+        margin-bottom: 4px;
+      }
+      a.link {
+        color: var(--primary);
+        font-weight: 700;
+        text-decoration: underline;
+        word-break: break-all;
+      }
+      .en-section {
+        direction: ltr;
+        text-align: left;
+      }
+      .en-section ul {
+        padding-right: 0;
+        padding-left: 20px;
+      }
+      footer {
+        text-align: center;
+        color: var(--muted);
+        font-size: 13px;
+        margin-top: 26px;
+      }
+    </style>
+  </head>
+  <body>
+    <main class="container">
+      <header class="topbar">
+        <div class="brand">
+          <div class="brand-badge">إ</div>
+          <div>
+            <h1>مركز الدعم الفني والمساعدة</h1>
+            <p>تطبيق منظومة إنجاز — العاصمة</p>
+          </div>
+        </div>
+        <div class="nav-actions">
+          <a class="btn" href="/privacy.html">سياسة الخصوصية</a>
+          <a class="btn btn-primary" href="/">العودة إلى التطبيق</a>
+        </div>
+      </header>
+
+      <section class="card">
+        <h2>التواصل المباشر مع فريق الدعم</h2>
+        <p>
+          يسعدنا مساعدتك في أي استفسار تقني يتعلق باستخدام تطبيق <strong>منظومة إنجاز — العاصمة</strong>
+          أو إدارة حسابك أو مزامنة البيانات. نرد على جميع الرسائل خلال 24 – 48 ساعة عمل.
+        </p>
+        <div class="contact-grid">
+          <div class="contact-item">
+            <strong>الدعم الفني والاستفسارات</strong>
+            <a class="link" href="mailto:ahmadq81987@gmail.com?subject=دعم%20فني%20-%20تطبيق%20إنجاز">ahmadq81987@gmail.com</a>
+          </div>
+          <div class="contact-item">
+            <strong>استعادة الحساب أو الرمز السري</strong>
+            <a class="link" href="mailto:ahmadq81987@gmail.com?subject=استعادة%20حساب%20-%20تطبيق%20إنجاز">إرسال طلب استعادة</a>
+          </div>
+          <div class="contact-item">
+            <strong>الخصوصية وحذف البيانات</strong>
+            <a class="link" href="/privacy.html#delete-account">تعليمات حذف الحساب نهائياً</a>
+          </div>
+        </div>
+      </section>
+
+      <section class="card">
+        <h2>الأسئلة الشائعة وحلول المشكلات</h2>
+
+        <h3>1. كيف أُسجّل الدخول أو أستعيد الرمز السري؟</h3>
+        <p>
+          يمكنك الدخول عبر حساب Apple أو حساب Google أو الرقم المدني والرمز السري. في حال نسيان الرمز السري، استخدم خيار «نسيت الرقم السري» من شاشة تسجيل الدخول أو تواصل مع الدعم الفني عبر البريد الإلكتروني.
+        </p>
+
+        <h3>2. كيف أحذف حسابي وبياناتي نهائياً؟</h3>
+        <p>
+          افتح التطبيق ← اضغط على <strong>الملف الشخصي (تعديل الملف)</strong> ← انتقل إلى قسم
+          <strong>«حذف الحساب والبيانات نهائياً»</strong> واضغط <strong>«حذف الحساب»</strong> لتأكيد المسح الفوري من السحابة والجهاز.
+        </p>
+
+        <h3>3. كيف أفعّل تنبيهات البصمة وموعد الانصراف؟</h3>
+        <p>
+          تأكد من السماح للإشعارات في إعدادات جهاز iPhone لتطبيق إنجاز، ثم فعّل التنبيهات من تبويب
+          <strong>التنبيهات والصفارة</strong> داخل صفحة البصمة والدوام.
+        </p>
+
+        <h3>4. إخلاء مسؤولية</h3>
+        <p>
+          تطبيق <strong>منظومة إنجاز — العاصمة</strong> أداة إنتاجية وتنظيمية مستقلة لحساب ساعات الدوام والإجازات وتنظيم المهام اليومية، ولا يمثل أي جهة حكومية رسمية.
+        </p>
+      </section>
+
+      <section class="card en-section" lang="en">
+        <h2>App Support &amp; Help Center (English)</h2>
+        <p>
+          Need assistance with <strong>Injaz — Al-Asima</strong>? Contact the developer support team
+          directly and we will respond within 24–48 business hours.
+        </p>
+        <ul>
+          <li>
+            <strong>Support Email:</strong>
+            <a class="link" href="mailto:ahmadq81987@gmail.com?subject=Injaz%20App%20Support">ahmadq81987@gmail.com</a>
+          </li>
+          <li>
+            <strong>Account &amp; Data Deletion:</strong> Open the app → <strong>Profile</strong> →
+            <strong>Delete Account Permanently</strong>, or email us at
+            <a class="link" href="mailto:ahmadq81987@gmail.com?subject=Account%20Deletion%20Request">ahmadq81987@gmail.com</a>.
+          </li>
+          <li>
+            <strong>Privacy Policy:</strong>
+            <a class="link" href="/privacy.html">View Privacy Policy</a>
+          </li>
+          <li>
+            <strong>Disclaimer:</strong> Injaz — Al-Asima is an independent personal productivity and
+            work-hours calculator utility developed by Ahmad Al-Hubaishi and is not affiliated with
+            any government entity.
+          </li>
+        </ul>
+      </section>
+
+      <footer>
+        جميع الحقوق محفوظة © 2024 - 2026 · منظومة إنجاز — العاصمة · تطوير أحمد الحبيشي
+      </footer>
+    </main>
+  </body>
+</html>

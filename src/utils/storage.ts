@@ -33,6 +33,14 @@ import {
   removeCloudAiSession,
   pushCloudSupportTicket,
   removeCloudSupportTicket,
+  pushCloudCircular,
+  removeCloudCircular,
+  clearAllCloudCirculars,
+  pushCloudSchool,
+  removeCloudSchool,
+  markCloudNotificationRead,
+  markAllCloudNotificationsRead,
+  removeCloudNotification,
 } from '../lib/cloudSync.ts';
 
 export {
@@ -91,6 +99,7 @@ export const AHMED_NAJI_PROFILE: UserProfile = {
     canManageUsers: true,
     canManageCirculars: true,
     canManageSchools: true,
+    canAccessSchoolsDb: true,
     canExportBackup: true,
     canApproveTasks: true,
   },
@@ -152,6 +161,7 @@ export function getUserPermissions(user: UserProfile | null | undefined): UserPe
       canManageUsers: true,
       canManageCirculars: true,
       canManageSchools: true,
+      canAccessSchoolsDb: true,
       canExportBackup: true,
       canApproveTasks: true,
     };
@@ -162,6 +172,7 @@ export function getUserPermissions(user: UserProfile | null | undefined): UserPe
       canManageUsers: false,
       canManageCirculars: false,
       canManageSchools: false,
+      canAccessSchoolsDb: false,
       canExportBackup: false,
       canApproveTasks: false,
     };
@@ -170,6 +181,7 @@ export function getUserPermissions(user: UserProfile | null | undefined): UserPe
     canManageUsers: !!user?.permissions?.canManageUsers,
     canManageCirculars: !!user?.permissions?.canManageCirculars,
     canManageSchools: !!user?.permissions?.canManageSchools,
+    canAccessSchoolsDb: !!user?.permissions?.canAccessSchoolsDb,
     canExportBackup: !!user?.permissions?.canExportBackup,
     canApproveTasks: !!user?.permissions?.canApproveTasks,
   };
@@ -611,6 +623,16 @@ const INITIAL_NOTIFICATIONS: AppNotification[] = [
     priority: 'high',
   },
   {
+    id: 'notif_nice_weather_kashta',
+    title: 'الجو حلو يبيلة كشتة ⛺☀️',
+    message: 'أجواء لطيفة ومنعشة اليوم! بعد إنجاز مهام عملك وبصمتك، لا تفوّت طلعة كشتة جميلة مع الأهل أو الربع لتجديد النشاط والهمة.',
+    type: 'system',
+    timestamp: 'الآن',
+    isRead: false,
+    linkTab: 'home',
+    priority: 'normal',
+  },
+  {
     id: 'notif_arabic_coffee_break',
     title: 'ارتاح واشرب القهوة العربية ☕',
     message: 'استقطع دقائق هادئة من يوم عملك للاستمتاع بفنجان القهوة العربية وتجديد تركيزك ونشاطك، ثم واصل إنجازاتك بكل همة.',
@@ -765,9 +787,17 @@ export function deleteLocalUserAccount(userId: string): void {
 export function hydrateFromCloudSnapshot(snapshot: CloudBootstrapSnapshot): void {
   if (Array.isArray(snapshot.users) && snapshot.users.length > 0) {
     const localUsers = getUsers();
+    const activeLocalId = localStorage.getItem(STORAGE_KEYS.ACTIVE_USER_ID);
+    const localById = new Map(localUsers.map((u) => [u.id, u]));
     const cloudById = new Map(snapshot.users.map((u) => [u.id, u]));
 
-    const mergedUsers: UserProfile[] = [...snapshot.users];
+    const mergedUsers: UserProfile[] = snapshot.users.map((cu) => {
+      const localMatch = localById.get(cu.id);
+      if (!cu.pin && localMatch?.pin && cu.id === activeLocalId) {
+        return { ...cu, pin: localMatch.pin };
+      }
+      return cu;
+    });
     for (const lu of localUsers) {
       if (cloudById.has(lu.id)) continue;
       const luCivil = normalizeKuwaitCivilId(lu.civilId || lu.employeeNumber);
@@ -834,8 +864,22 @@ export function hydrateFromCloudSnapshot(snapshot: CloudBootstrapSnapshot): void
         mapById.set(rec.id, rec);
       }
     }
-    const mergedLogs = Array.from(mapById.values()).sort((a, b) =>
-      b.timestamp.localeCompare(a.timestamp)
+    // Deduplicate same user + same punchType + same local day, keeping the most recently recorded punch
+    const dedupByDayType = new Map<string, PresenceAttendanceRecord>();
+    for (const rec of mapById.values()) {
+      const dateKey = getPresenceRecordLocalDateKey(rec);
+      const pType = rec.punchType || 'presence';
+      const compositeKey = `${rec.userId}__${pType}__${dateKey}`;
+      const existing = dedupByDayType.get(compositeKey);
+      if (
+        !existing ||
+        extractPresenceRecordCreatedMs(rec) >= extractPresenceRecordCreatedMs(existing)
+      ) {
+        dedupByDayType.set(compositeKey, rec);
+      }
+    }
+    const mergedLogs = Array.from(dedupByDayType.values()).sort(
+      (a, b) => extractPresenceRecordCreatedMs(b) - extractPresenceRecordCreatedMs(a)
     );
     setStored(STORAGE_KEYS.PRESENCE_LOGS, mergedLogs);
   }
@@ -903,6 +947,18 @@ export function hydrateFromCloudSnapshot(snapshot: CloudBootstrapSnapshot): void
 
   if (Array.isArray(snapshot.aiSupportTickets)) {
     hydrateSupportTicketsList(snapshot.aiSupportTickets);
+  }
+
+  if (Array.isArray(snapshot.circulars) && snapshot.circulars.length > 0) {
+    hydrateCloudCircularsList(snapshot.circulars);
+  }
+
+  if (Array.isArray(snapshot.schools) && snapshot.schools.length > 0) {
+    hydrateCloudSchoolsList(snapshot.schools);
+  }
+
+  if (Array.isArray(snapshot.notifications)) {
+    hydrateCloudNotificationsList(snapshot.notifications);
   }
 }
 
@@ -1147,9 +1203,41 @@ export function setActiveUserId(id: string): void {
   localStorage.setItem(STORAGE_KEYS.ACTIVE_USER_ID, id);
 }
 
+export const PUBLIC_GUEST_PROFILE: UserProfile = {
+  id: 'public_guest_user',
+  name: 'زائر — منظومة إنجاز',
+  civilId: '000000000000',
+  employeeNumber: 'GUEST',
+  jobTitle: 'موظف / معلم (تصفح مفتوح)',
+  department: 'العاصمة',
+  workplace: 'العاصمة',
+  zone: 'العاصمة',
+  role: 'employee',
+  email: '',
+  phone: '',
+  joinDate: '2026-01-01',
+  avatarColor: 'bg-emerald-600',
+  pin: '0000',
+};
+
+export function isPublicGuestUser(user?: UserProfile | null): boolean {
+  return Boolean(user && (user.id === PUBLIC_GUEST_PROFILE.id || user.id === 'demo_reviewer_account'));
+}
+
+export function ensureOpenPublicVisitorSession(): UserProfile {
+  if (!getIsLoggedIn()) {
+    setActiveUserId(PUBLIC_GUEST_PROFILE.id);
+    return PUBLIC_GUEST_PROFILE;
+  }
+  return getActiveUser();
+}
+
 export function getActiveUser(): UserProfile {
-  const users = getUsers();
   const activeId = getActiveUserId();
+  if (activeId === PUBLIC_GUEST_PROFILE.id) {
+    return PUBLIC_GUEST_PROFILE;
+  }
+  const users = getUsers();
   const found = users.find((u) => u.id === activeId);
   const active = found || users[0] || DEFAULT_USERS[0];
   if (isPermanentRootAdminIdentity(active)) {
@@ -1349,23 +1437,33 @@ export function updateUserProfile(profile: UserProfile): UserProfile {
       ? 'admin'
       : 'employee';
 
-    const finalPermissions: UserPermissions = isAhmed
-      ? {
-          canManageUsers: true,
-          canManageCirculars: true,
-          canManageSchools: true,
-          canExportBackup: true,
-          canApproveTasks: true,
-        }
-      : isAuthorized
-      ? profile.permissions || users[index].permissions || {}
-      : {
-          canManageUsers: false,
-          canManageCirculars: false,
-          canManageSchools: false,
-          canExportBackup: false,
-          canApproveTasks: false,
-        };
+    const finalPermissions: UserPermissions =
+      isAhmed || finalRole === 'admin'
+        ? {
+            canManageUsers: true,
+            canManageCirculars: true,
+            canManageSchools: true,
+            canAccessSchoolsDb: true,
+            canExportBackup: true,
+            canApproveTasks: true,
+          }
+        : isAuthorized
+        ? {
+            canManageUsers: !!(profile.permissions ?? users[index].permissions)?.canManageUsers,
+            canManageCirculars: !!(profile.permissions ?? users[index].permissions)?.canManageCirculars,
+            canManageSchools: !!(profile.permissions ?? users[index].permissions)?.canManageSchools,
+            canAccessSchoolsDb: !!(profile.permissions ?? users[index].permissions)?.canAccessSchoolsDb,
+            canExportBackup: !!(profile.permissions ?? users[index].permissions)?.canExportBackup,
+            canApproveTasks: !!(profile.permissions ?? users[index].permissions)?.canApproveTasks,
+          }
+        : {
+            canManageUsers: false,
+            canManageCirculars: false,
+            canManageSchools: false,
+            canAccessSchoolsDb: false,
+            canExportBackup: false,
+            canApproveTasks: false,
+          };
 
     const targetName = isAhmed ? 'أحمد ناجي الحبيشي' : cleanExactFullName(profile.name);
     const cleanedProfileCivil = normalizeKuwaitCivilId(profile.civilId);
@@ -1404,13 +1502,13 @@ export function updateUserProfile(profile: UserProfile): UserProfile {
       delegationNote: isAuthorized ? profile.delegationNote || users[index].delegationNote : undefined,
       permissions: finalPermissions,
     };
-    const previousUser = users[index];
     const activeIdBefore = getActiveUserId();
-    if (previousUser.id === activeIdBefore && previousUser.civilId && previousUser.pin) {
+    const activeUserRecord = users.find((u) => u.id === activeIdBefore);
+    if (activeUserRecord && activeUserRecord.civilId && activeUserRecord.pin) {
       setActiveCloudSessionCredentials({
-        appUserId: previousUser.id,
-        civilId: previousUser.civilId,
-        pin: previousUser.pin,
+        appUserId: activeUserRecord.id,
+        civilId: activeUserRecord.civilId,
+        pin: activeUserRecord.pin,
       });
     }
     users[index] = updated;
@@ -1420,7 +1518,7 @@ export function updateUserProfile(profile: UserProfile): UserProfile {
         setActiveCloudSessionCredentials({
           appUserId: updated.id,
           civilId: updated.civilId,
-          pin: updated.pin || '1234',
+          pin: updated.pin || undefined,
         });
       }
     });
@@ -1485,6 +1583,7 @@ export function delegateUserByAdmin(
       canManageUsers: false,
       canManageCirculars: false,
       canManageSchools: false,
+      canAccessSchoolsDb: false,
       canExportBackup: false,
       canApproveTasks: false,
     };
@@ -1501,6 +1600,7 @@ export function delegateUserByAdmin(
             canManageUsers: true,
             canManageCirculars: true,
             canManageSchools: true,
+            canAccessSchoolsDb: true,
             canExportBackup: true,
             canApproveTasks: true,
           }
@@ -1508,6 +1608,7 @@ export function delegateUserByAdmin(
             canManageUsers: false,
             canManageCirculars: true,
             canManageSchools: true,
+            canAccessSchoolsDb: false,
             canExportBackup: false,
             canApproveTasks: true,
           };
@@ -2093,10 +2194,29 @@ export function saveCirculars(circulars: Circular[]): void {
   setStored(STORAGE_KEYS.CIRCULARS, circulars);
 }
 
+export function hydrateCloudCircularsList(cloudCirculars: Circular[]): Circular[] {
+  const localCirculars = getCirculars();
+  const mapById = new Map<string, Circular>();
+  for (const c of cloudCirculars) {
+    mapById.set(c.id, c);
+  }
+  for (const lc of localCirculars) {
+    if (!mapById.has(lc.id)) {
+      mapById.set(lc.id, lc);
+    }
+  }
+  const merged = Array.from(mapById.values()).sort((a, b) =>
+    (b.createdAt || '').localeCompare(a.createdAt || '')
+  );
+  saveCirculars(merged);
+  return merged;
+}
+
 export function clearAllCirculars(): void {
   try {
     localStorage.setItem('masari_circulars_cleared', 'true');
     setStored(STORAGE_KEYS.CIRCULARS, []);
+    void clearAllCloudCirculars();
   } catch (err) {
     console.error('Error clearing circulars', err);
   }
@@ -2122,6 +2242,7 @@ export function addCircular(circular: Omit<Circular, 'id' | 'createdAt'>): Circu
   };
   all.unshift(newCircular);
   saveCirculars(all);
+  void pushCloudCircular(newCircular, true);
   return newCircular;
 }
 
@@ -2129,6 +2250,7 @@ export function deleteCircular(circId: string): void {
   const all = getCirculars();
   const filtered = all.filter((c) => c.id !== circId);
   saveCirculars(filtered);
+  void removeCloudCircular(circId);
 }
 
 // Notifications Operations
@@ -2153,21 +2275,53 @@ export function saveNotifications(notifications: AppNotification[]): void {
   }
 }
 
+export function hydrateCloudNotificationsList(
+  cloudNotifications: AppNotification[]
+): { merged: AppNotification[]; newlyArrived: AppNotification[] } {
+  const localList = getNotifications();
+  const existingIds = new Set(localList.map((n) => n.id));
+  const newlyArrived: AppNotification[] = [];
+
+  const mapById = new Map<string, AppNotification>();
+  for (const cn of cloudNotifications) {
+    mapById.set(cn.id, cn);
+    if (!existingIds.has(cn.id) && !cn.isRead) {
+      newlyArrived.push(cn);
+    }
+  }
+  for (const ln of localList) {
+    if (!mapById.has(ln.id) && !ln.id.startsWith('cnotif_')) {
+      mapById.set(ln.id, ln);
+    }
+  }
+
+  const merged = Array.from(mapById.values());
+  saveNotifications(merged);
+  return { merged, newlyArrived };
+}
+
 export function markNotificationAsRead(notifId: string): AppNotification[] {
   const notifs = getNotifications().map((n) => (n.id === notifId ? { ...n, isRead: true } : n));
   saveNotifications(notifs);
+  if (notifId.startsWith('cnotif_')) {
+    void markCloudNotificationRead(notifId);
+  }
   return notifs;
 }
 
 export function markAllNotificationsAsRead(): AppNotification[] {
   const notifs = getNotifications().map((n) => ({ ...n, isRead: true }));
   saveNotifications(notifs);
+  void markAllCloudNotificationsRead();
   return notifs;
 }
 
 export function deleteNotification(notifId: string): AppNotification[] {
   const notifs = getNotifications().filter((n) => n.id !== notifId);
   saveNotifications(notifs);
+  if (notifId.startsWith('cnotif_')) {
+    void removeCloudNotification(notifId);
+  }
   return notifs;
 }
 
@@ -2233,6 +2387,22 @@ export function saveSchools(schools: SchoolItem[]): void {
   setStored(STORAGE_KEYS.SCHOOLS, schools);
 }
 
+export function hydrateCloudSchoolsList(cloudSchools: SchoolItem[]): SchoolItem[] {
+  const localSchools = getSchools();
+  const mapById = new Map<string, SchoolItem>();
+  for (const s of cloudSchools) {
+    mapById.set(s.id, s);
+  }
+  for (const ls of localSchools) {
+    if (!mapById.has(ls.id)) {
+      mapById.set(ls.id, ls);
+    }
+  }
+  const merged = Array.from(mapById.values());
+  saveSchools(merged);
+  return merged;
+}
+
 export function addSchool(name: string, stage: SchoolStageType, district?: string): SchoolItem {
   const all = getSchools();
   const newSchool: SchoolItem = {
@@ -2244,6 +2414,7 @@ export function addSchool(name: string, stage: SchoolStageType, district?: strin
   };
   all.push(newSchool);
   saveSchools(all);
+  void pushCloudSchool(newSchool);
   return newSchool;
 }
 
@@ -2251,6 +2422,7 @@ export function deleteSchool(id: string): void {
   const all = getSchools();
   const filtered = all.filter((s) => s.id !== id);
   saveSchools(filtered);
+  void removeCloudSchool(id);
 }
 
 // Full Data Backup & Restore
@@ -2938,20 +3110,39 @@ export function deletePresenceRecord(
   return userId ? filtered.filter((item) => item.userId === userId) : filtered;
 }
 
+function getPresenceRecordLocalDateKey(rec: Pick<PresenceAttendanceRecord, 'timestamp'>): string {
+  const parsed = new Date(rec.timestamp);
+  if (!isNaN(parsed.getTime())) {
+    return getTodayDateKeyLocal(parsed);
+  }
+  return (rec.timestamp || '').split('T')[0] || getTodayDateKeyLocal();
+}
+
+function extractPresenceRecordCreatedMs(rec: Pick<PresenceAttendanceRecord, 'id' | 'timestamp'>): number {
+  const idMatch = (rec.id || '').match(/^(?:pres|punch)_(\d{10,15})/);
+  if (idMatch) {
+    const ms = Number(idMatch[1]);
+    if (Number.isFinite(ms)) return ms;
+  }
+  const ts = new Date(rec.timestamp).getTime();
+  return Number.isFinite(ts) ? ts : 0;
+}
+
 export function addPresenceRecord(
   record: Omit<PresenceAttendanceRecord, 'id' | 'timestamp'> & { timestamp?: string }
 ): PresenceAttendanceRecord {
   const items = getStored<PresenceAttendanceRecord[]>(STORAGE_KEYS.PRESENCE_LOGS, []);
   const now = new Date();
   const targetTimestamp = record.timestamp || now.toISOString();
-  const targetDateStr = targetTimestamp.split('T')[0];
+  const targetDateKey = getPresenceRecordLocalDateKey({ timestamp: targetTimestamp });
 
-  const existingSame = items.find(
+  const supersededSameDay = items.filter(
     (item) =>
       item.userId === record.userId &&
       item.punchType === record.punchType &&
-      item.timestamp.startsWith(targetDateStr)
+      getPresenceRecordLocalDateKey(item) === targetDateKey
   );
+  const existingSame = supersededSameDay[0];
 
   const newRec: PresenceAttendanceRecord = {
     ...record,
@@ -2971,18 +3162,21 @@ export function addPresenceRecord(
     timestamp: targetTimestamp,
   };
 
-  // Deduplicate previous punch of the same type for this user on this day
+  // Deduplicate previous punch of the same type for this user on this local day
   const filtered = items.filter(
     (item) =>
       !(
         item.userId === record.userId &&
         item.punchType === record.punchType &&
-        item.timestamp.startsWith(targetDateStr)
+        getPresenceRecordLocalDateKey(item) === targetDateKey
       )
   );
 
   filtered.unshift(newRec);
   savePresenceLogs(filtered);
+  for (const oldRec of supersededSameDay) {
+    void removeCloudPresenceRecord(oldRec.id);
+  }
   void pushCloudPresenceRecord(newRec);
   return newRec;
 }
@@ -2992,13 +3186,13 @@ export function syncTodayCheckInSheetAttachment(
   attachment: { imageUrl: string; fileName: string; attachedAt: string } | null
 ): void {
   const items = getStored<PresenceAttendanceRecord[]>(STORAGE_KEYS.PRESENCE_LOGS, []);
-  const todayStr = new Date().toISOString().split('T')[0];
+  const todayKey = getTodayDateKeyLocal();
   let updated = false;
   const next = items.map((item) => {
     if (
       item.userId === userId &&
       item.punchType === 'check_in' &&
-      item.timestamp.startsWith(todayStr)
+      getPresenceRecordLocalDateKey(item) === todayKey
     ) {
       updated = true;
       return {
@@ -3018,8 +3212,8 @@ export function syncTodayCheckInSheetAttachment(
 export function getTodayPresenceRecord(userId?: string): PresenceAttendanceRecord | null {
   const logs = getPresenceLogs(userId);
   if (!logs || logs.length === 0) return null;
-  const todayStr = new Date().toISOString().split('T')[0];
-  const found = logs.find((rec) => rec.timestamp.startsWith(todayStr));
+  const todayKey = getTodayDateKeyLocal();
+  const found = logs.find((rec) => getPresenceRecordLocalDateKey(rec) === todayKey);
   return found || null;
 }
 
@@ -3029,10 +3223,10 @@ export function getTodayPunchRecord(
 ): PresenceAttendanceRecord | null {
   const logs = getPresenceLogs(userId);
   if (!logs || logs.length === 0) return null;
-  const todayStr = new Date().toISOString().split('T')[0];
+  const todayKey = getTodayDateKeyLocal();
   const found = logs.find(
     (rec) =>
-      rec.timestamp.startsWith(todayStr) &&
+      getPresenceRecordLocalDateKey(rec) === todayKey &&
       (rec.punchType === punchType || (!rec.punchType && punchType === 'presence'))
   );
   return found || null;
@@ -3273,7 +3467,8 @@ export function deleteSupportTicket(ticketId: string, userId?: string): void {
 export function addTicketFollowUp(
   ticketId: string,
   text: string,
-  sender: 'user' | 'ai'
+  sender: 'user' | 'ai' | 'admin',
+  senderName?: string
 ): SupportTicket | null {
   const tickets = getStored<SupportTicket[]>(STORAGE_KEYS.SUPPORT_TICKETS, DEFAULT_SUPPORT_TICKETS);
   const ticket = tickets.find((t) => t.id === ticketId);
@@ -3282,6 +3477,7 @@ export function addTicketFollowUp(
   const followUp: TicketFollowUp = {
     id: `fu_${Date.now()}_${Math.random().toString(36).substring(2, 6)}`,
     sender,
+    ...(senderName ? { senderName } : {}),
     text,
     timestamp: new Date().toISOString(),
   };
@@ -3303,21 +3499,8 @@ export function createInitialWelcomeMessage(user: UserProfile): AiChatMessage {
   return {
     id: `welcome_${user.id}`,
     role: 'assistant',
-    text: `مرحباً بك زميلي ${user.name} (${user.jobTitle || 'موظف بالعاصمة'}).
-
-أنا المساعد الذكي التنفيذي والمستشار الشامل لقوانين ولوائح ديوان الخدمة المدنية بالعاصمة وتعاميم العاصمة، ومرتبط مباشرة بسجلات بصمتك ومهامك اليومية.
-
-يمكنني إفادتك برقم المادة والقرار والخطوات التنفيذية مباشرة أو تنفيذ طلباتك، مثل:
-• الاستشارات القانونية الشاملة: الإجازات بأنواعها (الدورية، الطارئة، المرضية والمجلس الطبي، الوضع، الأمومة، العدة، الحج، التعزية، الخاصة)، تخفيف ساعات العمل وضوابط ذوي الإعاقة، الانقطاع ووقف الراتب (المادة 81)، العقوبات والمحو، الترقية والنقل ونهاية الخدمة.
-• احتساب الدوام المرن وموعد الانصراف الرسمي والاستئذانات (12 ساعة / 4 مرات شهرياً) وأيام الأعمال الممتازة (128/131/141/144 للميدان و180 للإداريين).
-• إضافة مهام إدارية ومهام معلم وتسجيل بصمات الحضور والانصراف وإصدار وتوثيق مذكرات رسمية برقم مرجعي.`,
+    text: `مرحباً بك ${user.name}. أنا المستشار التنفيذي للوائح ديوان الخدمة المدنية الكويتي في منظومة إنجاز؛ اكتب سؤالك أو أرفق صورة قرار أو ملف للتحليل الفوري، أو اطلب صياغة كتاب رسمي أو تسجيل مهمة وموعد وبصمة مباشرة.`,
     timestamp: new Date().toLocaleTimeString('ar-KW', { hour: '2-digit', minute: '2-digit' }),
-    suggestedPrompts: [
-      'ما هي شرائح الإجازات المرضية ومتى يُحال الموظف للمجلس الطبي العام؟',
-      'ما أحكام المادة 81 بشأن الانقطاع عن العمل ووقف الراتب؟',
-      'ما ضوابط تخفيف ساعات العمل للرضاعة وذوي الإعاقة والمكلف بالرعاية؟',
-      'ما شروط الأعمال الممتازة وعدد الأيام الفعلية للمراحل والدوام المرن؟',
-    ],
   };
 }
 

@@ -21,11 +21,14 @@ import {
   ChevronUp,
   ClipboardCheck,
   Clock,
+  Info,
 } from 'lucide-react';
 import type { UserProfile } from '../types.ts';
 import { matchesArabicQuery } from '../utils/storage.ts';
 import { buildWhatsAppShareHref } from '../utils/appLinks.ts';
 import {
+  DISCRETIONARY_LEAVE_FOOTNOTE,
+  DISCRETIONARY_LEAVE_NOTE_SHORT,
   LEAVE_GROUP_FILTERS,
   LEAVE_SALARY_FILTER_LABELS,
   LeaveGrantNature,
@@ -39,6 +42,7 @@ import {
   calculateInclusiveDaysBetween,
   downloadLeavesDirectoryPdf,
   downloadOfficialLeaveRequestPdf,
+  formatGrantNatureDisplay,
   loadPreparedLeaveRequests,
   savePreparedLeaveRequests,
 } from '../utils/leaveTypesGuide.ts';
@@ -109,6 +113,11 @@ export const LeaveTypesGuideView: React.FC<LeaveTypesGuideViewProps> = ({ active
     }
     return counts;
   }, []);
+
+  const discretionaryCount = useMemo(
+    () => OFFICIAL_LEAVE_TYPES.filter((item) => item.grantNature === 'جوازية').length,
+    []
+  );
 
   const hasActiveFilters =
     searchQuery.trim().length > 0 ||
@@ -419,6 +428,37 @@ export const LeaveTypesGuideView: React.FC<LeaveTypesGuideViewProps> = ({ active
               </button>
             )}
           </div>
+
+          {/* Institutional Footnote Strip: Discretionary Leaves (ملاحظة جوازية) */}
+          <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2.5 px-4 py-3 rounded-xl bg-amber-50/70 dark:bg-amber-950/25 border border-amber-200/80 dark:border-amber-800/60 border-r-[3px] border-r-amber-600 dark:border-r-amber-500">
+            <div className="flex items-start gap-2.5 min-w-0">
+              <Info
+                className="w-4 h-4 text-amber-700 dark:text-amber-400 shrink-0 mt-0.5"
+                aria-hidden="true"
+              />
+              <div className="space-y-0.5 text-xs leading-relaxed">
+                <p className="font-bold text-amber-900 dark:text-amber-200">
+                  ملاحظة: {DISCRETIONARY_LEAVE_NOTE_SHORT}
+                </p>
+                <p className="text-amber-800/90 dark:text-amber-300/90">
+                  تخضع الإجازات المصنّفة بصفة «جوازية» لتقدير وموافقة المسؤول المباشر وجهة الإدارة بما يتوافق مع مصلحة العمل والضوابط المعتمدة.
+                </p>
+              </div>
+            </div>
+            <button
+              type="button"
+              onClick={() =>
+                setGrantFilter((prev) => (prev === 'جوازية' ? 'all' : 'جوازية'))
+              }
+              className="self-start sm:self-center inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-[11px] font-bold border border-amber-300 dark:border-amber-700/80 bg-white dark:bg-slate-900 text-amber-900 dark:text-amber-200 hover:bg-amber-100/70 dark:hover:bg-amber-900/40 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+            >
+              <span>
+                {grantFilter === 'جوازية'
+                  ? 'عرض جميع الإجازات'
+                  : `تصفية الجوازية (${discretionaryCount})`}
+              </span>
+            </button>
+          </div>
         </div>
       </section>
 
@@ -520,12 +560,13 @@ export const LeaveTypesGuideView: React.FC<LeaveTypesGuideViewProps> = ({ active
                 [
                   { id: 'all', label: 'الكل' },
                   { id: 'وجوبية', label: 'وجوبية' },
-                  { id: 'جوازية', label: 'جوازية' },
-                ] as Array<{ id: GrantFilter; label: string }>
+                  { id: 'جوازية', label: 'جوازية', title: DISCRETIONARY_LEAVE_NOTE_SHORT },
+                ] as Array<{ id: GrantFilter; label: string; title?: string }>
               ).map((opt) => (
                 <button
                   key={opt.id}
                   type="button"
+                  title={opt.title}
                   onClick={() => setGrantFilter(opt.id)}
                   className={`px-2.5 py-1.5 rounded-lg text-xs font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
                     grantFilter === opt.id
@@ -684,7 +725,18 @@ export const LeaveTypesGuideView: React.FC<LeaveTypesGuideViewProps> = ({ active
                         <span className="text-slate-400" aria-hidden="true">
                           ·
                         </span>
-                        <span className="font-semibold text-slate-700 dark:text-slate-300">
+                        <span
+                          className={
+                            item.grantNature === 'جوازية'
+                              ? 'font-bold text-amber-700 dark:text-amber-400'
+                              : 'font-semibold text-slate-700 dark:text-slate-300'
+                          }
+                          title={
+                            item.grantNature === 'جوازية'
+                              ? DISCRETIONARY_LEAVE_NOTE_SHORT
+                              : undefined
+                          }
+                        >
                           {item.grantNature}
                         </span>
                       </div>
@@ -693,6 +745,13 @@ export const LeaveTypesGuideView: React.FC<LeaveTypesGuideViewProps> = ({ active
                     <h3 className="text-base sm:text-[17px] font-bold text-slate-900 dark:text-slate-50 leading-snug">
                       {item.title}
                     </h3>
+
+                    {item.grantNature === 'جوازية' && (
+                      <div className="flex items-center gap-1.5 pt-1 text-[11.5px] font-semibold text-amber-800 dark:text-amber-300">
+                        <Info className="w-3.5 h-3.5 shrink-0 text-amber-600 dark:text-amber-400" aria-hidden="true" />
+                        <span>{DISCRETIONARY_LEAVE_NOTE_SHORT}</span>
+                      </div>
+                    )}
                   </div>
 
                   {/* Structured Duration Readout */}
@@ -823,7 +882,15 @@ export const LeaveTypesGuideView: React.FC<LeaveTypesGuideViewProps> = ({ active
                           {String(item.order).padStart(2, '0')}
                         </span>
                         <span aria-hidden="true">·</span>
-                        <span>{item.grantNature}</span>
+                        <span
+                          className={
+                            item.grantNature === 'جوازية'
+                              ? 'font-bold text-amber-700 dark:text-amber-400'
+                              : undefined
+                          }
+                        >
+                          {formatGrantNatureDisplay(item.grantNature)}
+                        </span>
                       </div>
                       <p className="font-bold text-slate-900 dark:text-slate-100 text-sm leading-snug">
                         {item.title}
@@ -887,6 +954,10 @@ export const LeaveTypesGuideView: React.FC<LeaveTypesGuideViewProps> = ({ active
               </tbody>
             </table>
           </div>
+          <div className="px-4 py-3 border-t border-slate-200 dark:border-slate-800 bg-amber-50/50 dark:bg-amber-950/20 flex items-center gap-2 text-xs text-amber-900 dark:text-amber-200">
+            <Info className="w-3.5 h-3.5 text-amber-600 dark:text-amber-400 shrink-0" aria-hidden="true" />
+            <span>{DISCRETIONARY_LEAVE_FOOTNOTE}</span>
+          </div>
         </section>
       )}
 
@@ -902,7 +973,16 @@ export const LeaveTypesGuideView: React.FC<LeaveTypesGuideViewProps> = ({ active
             <div className="sticky top-0 z-10 bg-white dark:bg-slate-900 border-b border-slate-200 dark:border-slate-800 px-5 py-4 flex items-start justify-between gap-3">
               <div className="space-y-1">
                 <p className="text-xs text-slate-500 dark:text-slate-400">
-                  نموذج طلب إجازة رسمي · {requestLeaveItem.salaryLabelAr} · {requestLeaveItem.grantNature}
+                  نموذج طلب إجازة رسمي · {requestLeaveItem.salaryLabelAr} ·{' '}
+                  <span
+                    className={
+                      requestLeaveItem.grantNature === 'جوازية'
+                        ? 'font-bold text-amber-700 dark:text-amber-400'
+                        : undefined
+                    }
+                  >
+                    {formatGrantNatureDisplay(requestLeaveItem.grantNature)}
+                  </span>
                 </p>
                 <h2 className="text-base sm:text-lg font-bold text-slate-900 dark:text-slate-100">
                   {requestLeaveItem.title}
@@ -920,13 +1000,19 @@ export const LeaveTypesGuideView: React.FC<LeaveTypesGuideViewProps> = ({ active
 
             <div className="p-5 space-y-5">
               {/* Policy Duration Reminder */}
-              <div className="p-3.5 rounded-xl bg-slate-50 dark:bg-slate-950/60 border border-slate-200 dark:border-slate-800 text-xs text-slate-700 dark:text-slate-300 space-y-1">
+              <div className="p-3.5 rounded-xl bg-slate-50 dark:bg-slate-950/60 border border-slate-200 dark:border-slate-800 text-xs text-slate-700 dark:text-slate-300 space-y-1.5">
                 <p className="font-bold text-slate-900 dark:text-slate-100">
                   المدة المقررة في النشرة: {requestLeaveItem.durationSummary}
                 </p>
                 <p className="text-slate-500 dark:text-slate-400 leading-relaxed">
                   {requestLeaveItem.conditions[0]}
                 </p>
+                {requestLeaveItem.grantNature === 'جوازية' && (
+                  <p className="pt-1.5 border-t border-slate-200/80 dark:border-slate-800 font-semibold text-amber-800 dark:text-amber-300 flex items-start gap-1.5">
+                    <Info className="w-3.5 h-3.5 shrink-0 mt-0.5 text-amber-600 dark:text-amber-400" aria-hidden="true" />
+                    <span>{DISCRETIONARY_LEAVE_FOOTNOTE}</span>
+                  </p>
+                )}
               </div>
 
               {/* Employee & Dates Grid */}

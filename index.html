@@ -3,6 +3,40 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+    <meta name="color-scheme" content="light dark" />
+    <script>
+      (function () {
+        try {
+          var mode = localStorage.getItem('masari_color_scheme_v2');
+          if (mode !== 'system' && mode !== 'light' && mode !== 'dark') {
+            var legacy = localStorage.getItem('masari_theme');
+            mode = legacy === 'dark' || legacy === 'light' ? legacy : 'system';
+          }
+          var prefersDark =
+            window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches;
+          var isDark = mode === 'dark' || (mode === 'system' && prefersDark);
+          var root = document.documentElement;
+          if (isDark) {
+            root.classList.add('dark');
+            root.style.colorScheme = 'dark';
+          } else {
+            root.classList.remove('dark');
+            root.style.colorScheme = 'light';
+          }
+          root.setAttribute('data-color-scheme', mode);
+          var savedLang = localStorage.getItem('injaz_app_language_v1');
+          if (savedLang === 'en') {
+            root.setAttribute('lang', 'en');
+            root.setAttribute('dir', 'ltr');
+            root.setAttribute('data-lang', 'en');
+          } else {
+            root.setAttribute('lang', 'ar');
+            root.setAttribute('dir', 'rtl');
+            root.setAttribute('data-lang', 'ar');
+          }
+        } catch (e) {}
+      })();
+    </script>
     <script>
       (function () {
         var NativeWS = window.WebSocket;
@@ -100,21 +134,55 @@
         }, true);
       })();
     </script>
-    <title>إنجـــاز | منصة مهام وإنجازات الموظف - العاصمة</title>
-    <meta name="description" content="تطبيق إنجـــاز بالعاصمة لمتابعة مهام العمل اليومية، سجل الإنجازات المهنية، ودليل المدارس." />
+    <title>إنجـــاز | منصة المهام والدوام والخدمات - العاصمة</title>
+    <meta name="description" content="منصة إنجـــاز لإدارة مهام العمل اليومية، بصمة الدوام المرن والاستئذانات، الرزنامة الدراسية، والنشرات والخدمات الرسمية بالعاصمة." />
     <meta name="copyright" content="جميع الحقوق محفوظة © 2024-2026 العاصمة | منظومة إنجاز" />
     <meta name="author" content="العاصمة | منظومة إنجاز" />
     <meta name="publisher" content="العاصمة" />
-    <meta property="og:title" content="إنجـــاز | منصة مهام وإنجازات الموظف - العاصمة" />
-    <meta property="og:description" content="تطبيق إنجـــاز بالعاصمة لمتابعة مهام العمل اليومية، سجل الإنجازات المهنية، ودليل المدارس." />
+    <link rel="canonical" href="https://ais-pre-grevaiqqtcpuqpcfgzppeh-556947663162.europe-west2.run.app/" />
+    <meta property="og:site_name" content="إنجـــاز | العاصمة" />
+    <meta property="og:locale" content="ar_KW" />
+    <meta property="og:url" content="https://ais-pre-grevaiqqtcpuqpcfgzppeh-556947663162.europe-west2.run.app/" />
+    <meta property="og:title" content="إنجـــاز | منصة المهام والدوام والخدمات - العاصمة" />
+    <meta property="og:description" content="متابعة بصمة الدوام المرن والاستئذانات، الرزنامة الدراسية، النشرات الرسمية، وخدمات منطقة العاصمة في منصة واحدة." />
     <meta property="og:type" content="website" />
+    <meta property="og:image" content="https://ais-pre-grevaiqqtcpuqpcfgzppeh-556947663162.europe-west2.run.app/app-share-cover.jpg" />
+    <meta property="og:image:secure_url" content="https://ais-pre-grevaiqqtcpuqpcfgzppeh-556947663162.europe-west2.run.app/app-share-cover.jpg" />
+    <meta property="og:image:type" content="image/jpeg" />
+    <meta property="og:image:width" content="1200" />
+    <meta property="og:image:height" content="630" />
+    <meta property="og:image:alt" content="تطبيق إنجـــاز — منصة المهام والدوام والخدمات بالعاصمة" />
     <meta name="twitter:card" content="summary_large_image" />
+    <meta name="twitter:title" content="إنجـــاز | منصة المهام والدوام والخدمات - العاصمة" />
+    <meta name="twitter:description" content="متابعة بصمة الدوام المرن والاستئذانات، الرزنامة الدراسية، النشرات الرسمية، وخدمات منطقة العاصمة في منصة واحدة." />
+    <meta name="twitter:image" content="https://ais-pre-grevaiqqtcpuqpcfgzppeh-556947663162.europe-west2.run.app/app-share-cover.jpg" />
+    <script type="application/ld+json">
+      {
+        "@context": "https://schema.org",
+        "@type": "WebApplication",
+        "name": "إنجـــاز",
+        "alternateName": "منصة إنجاز الوظيفية - العاصمة",
+        "url": "https://ais-pre-grevaiqqtcpuqpcfgzppeh-556947663162.europe-west2.run.app/",
+        "image": "https://ais-pre-grevaiqqtcpuqpcfgzppeh-556947663162.europe-west2.run.app/app-share-cover.jpg",
+        "applicationCategory": "ProductivityApplication",
+        "operatingSystem": "All",
+        "inLanguage": "ar",
+        "description": "منصة إنجـــاز لمتابعة مهام العمل اليومية، بصمة الدوام المرن والاستئذانات، الرزنامة الدراسية، والنشرات والخدمات الرسمية بالعاصمة.",
+        "offers": {
+          "@type": "Offer",
+          "price": "0",
+          "priceCurrency": "KWD"
+        }
+      }
+    </script>
     <meta name="apple-mobile-web-app-capable" content="yes" />
     <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
     <meta name="apple-mobile-web-app-title" content="إنجـــاز" />
     <meta name="application-name" content="إنجـــاز" />
     <meta name="mobile-web-app-capable" content="yes" />
-    <meta name="theme-color" content="#059669" />
+    <meta name="format-detection" content="telephone=no" />
+    <meta name="theme-color" content="#047857" media="(prefers-color-scheme: light)" />
+    <meta name="theme-color" content="#0f172a" media="(prefers-color-scheme: dark)" />
     <link rel="icon" type="image/svg+xml" href="/icon.svg" />
     <link rel="icon" type="image/x-icon" href="/favicon.ico" />
     <link rel="icon" type="image/png" sizes="192x192" href="/pwa-192x192.png" />
@@ -123,14 +191,53 @@
     <link rel="apple-touch-icon" sizes="180x180" href="/apple-touch-icon.png" />
     <link rel="apple-touch-icon" sizes="192x192" href="/pwa-192x192.png" />
     <link rel="apple-touch-icon" sizes="512x512" href="/pwa-512x512.png" />
-    <meta property="og:image" content="/pwa-512x512.png" />
-    <meta name="twitter:image" content="/pwa-512x512.png" />
     <link rel="preconnect" href="https://fonts.googleapis.com" />
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
-    <link href="https://fonts.googleapis.com/css2?family=Cairo:wght@400;500;600;700;800&family=Tajawal:wght@400;500;700&display=swap" rel="stylesheet" />
+    <link
+      rel="preload"
+      as="style"
+      href="https://fonts.googleapis.com/css2?family=Cairo:wght@400;600;700;800&family=Plus+Jakarta+Sans:wght@500;600;700;800&display=swap"
+      onload="this.onload=null;this.rel='stylesheet'"
+    />
+    <noscript>
+      <link
+        href="https://fonts.googleapis.com/css2?family=Cairo:wght@400;600;700;800&family=Plus+Jakarta+Sans:wght@500;600;700;800&display=swap"
+        rel="stylesheet"
+      />
+    </noscript>
+    <style>
+      #initial-boot-splash {
+        min-height: 100dvh;
+        display: flex;
+        flex-direction: column;
+        align-items: center;
+        justify-content: center;
+        gap: 14px;
+        font-family: Cairo, Tajawal, system-ui, sans-serif;
+        background: #f8fafc;
+        color: #0f172a;
+      }
+      #initial-boot-splash .boot-sub {
+        font-size: 12px;
+        color: #475569;
+      }
+      .dark #initial-boot-splash {
+        background: #020617;
+        color: #f8fafc;
+      }
+      .dark #initial-boot-splash .boot-sub {
+        color: #cbd5e1;
+      }
+    </style>
   </head>
-  <body class="bg-slate-100 dark:bg-slate-950 text-slate-900 dark:text-slate-100 antialiased selection:bg-emerald-500 selection:text-white min-h-screen">
-    <div id="root"></div>
+  <body class="bg-slate-100 dark:bg-slate-950 text-slate-900 dark:text-slate-100 antialiased selection:bg-emerald-500 selection:text-white min-h-[100dvh] overflow-x-clip">
+    <div id="root">
+      <div id="initial-boot-splash">
+        <div style="width:44px;height:44px;border-radius:14px;background:#047857;color:#fff;display:flex;align-items:center;justify-content:center;font-weight:800;font-size:20px;">إ</div>
+        <div style="font-size:18px;font-weight:800;letter-spacing:-0.01em;">إنجـــاز</div>
+        <div class="boot-sub">جاري تحميل المنظومة...</div>
+      </div>
+    </div>
     <script type="module" src="/src/main.tsx"></script>
   </body>
 </html>

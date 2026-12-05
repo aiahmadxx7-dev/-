@@ -3,7 +3,8 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import React, { useState, useEffect, useMemo, useCallback } from 'react';
+import React, { useState, useEffect, useMemo, useCallback, Suspense } from 'react';
+import { lazyWithRetry } from '../utils/lazyWithRetry.ts';
 import {
   UserProfile,
   SchoolStageType,
@@ -58,12 +59,22 @@ import {
   EXCELLENT_WORK_REFERENCE_IMAGE_URL,
   mapSchoolStageToExcellentCategory,
 } from '../utils/excellentWorkDays.ts';
-import { ProfessionalImageViewer } from './ProfessionalImageViewer.tsx';
-import { TeacherMonthlySheetModal } from './TeacherMonthlySheetModal.tsx';
-import { AttendanceSheetActualDaysReader } from './AttendanceSheetActualDaysReader.tsx';
+const ProfessionalImageViewer = lazyWithRetry(() =>
+  import('./ProfessionalImageViewer.tsx').then((m) => ({ default: m.ProfessionalImageViewer }))
+);
+const TeacherMonthlySheetModal = lazyWithRetry(() =>
+  import('./TeacherMonthlySheetModal.tsx').then((m) => ({ default: m.TeacherMonthlySheetModal }))
+);
+const AttendanceSheetActualDaysReader = lazyWithRetry(() =>
+  import('./AttendanceSheetActualDaysReader.tsx').then((m) => ({
+    default: m.AttendanceSheetActualDaysReader,
+  }))
+);
 import { MorningAttendanceSheetAttachment } from './MorningAttendanceSheetAttachment.tsx';
 import { MonthlyPermissionsSummaryCard } from './MonthlyPermissionsSummaryCard.tsx';
-import { PresenceSirenSettingsPanel } from './PresenceSirenSettingsPanel.tsx';
+import { SmartwatchAlertsCard } from './SmartwatchAlertsCard.tsx';
+import { AttendanceSirenCard } from './AttendanceSirenCard.tsx';
+import { TeacherPermissionPresenceCalculator } from './TeacherPermissionPresenceCalculator.tsx';
 import {
   KindergartenStageSystemsComparison,
   KindergartenStageRamadanReferenceTable,
@@ -82,13 +93,6 @@ import {
 } from './HighStageSystemsComparison.tsx';
 import { getTodayMorningSheetAttachment } from '../utils/attendanceSheetPhoto.ts';
 import {
-  PresenceSirenSettings,
-  getPresenceSirenSettings,
-  computePresenceSirenTriggers,
-  presenceSirenEngine,
-  PRESENCE_SIREN_SETTINGS_UPDATED_EVENT,
-} from '../utils/presenceSirenAlert.ts';
-import {
   GraduationCap,
   Fingerprint,
   Clock,
@@ -96,9 +100,7 @@ import {
   Check,
   CheckCircle2,
   X,
-  AlertTriangle,
   CalendarClock,
-  Trash2,
   ShieldCheck,
   Table2,
   Image as ImageIcon,
@@ -116,15 +118,15 @@ import {
   ArrowLeft,
   RotateCcw,
   Award,
-  BellRing,
-  Volume2,
-  Square,
+  Calculator,
+  Bell,
 } from 'lucide-react';
 
 interface TeacherAttendanceSystemViewProps {
   activeUser: UserProfile;
   initialStage?: SchoolStageType;
   onDataMutated?: () => void;
+  isActive?: boolean;
 }
 
 const STAGE_ORDER: SchoolStageType[] = ['رياض أطفال', 'ابتدائي', 'متوسط', 'ثانوي'];
@@ -189,6 +191,7 @@ export const TeacherAttendanceSystemView: React.FC<TeacherAttendanceSystemViewPr
   activeUser,
   initialStage,
   onDataMutated,
+  isActive = true,
 }) => {
   const [selectedStage, setSelectedStage] = useState<SchoolStageType>(() => {
     if (initialStage && STAGE_ORDER.includes(initialStage)) {
@@ -335,22 +338,9 @@ export const TeacherAttendanceSystemView: React.FC<TeacherAttendanceSystemViewPr
 
   const [copiedSummary, setCopiedSummary] = useState<boolean>(false);
   const [toast, setToast] = useState<{ type: 'success' | 'warning'; text: string } | null>(null);
-  const [isSirenSettingsOpen, setIsSirenSettingsOpen] = useState<boolean>(false);
-  const [sirenSettings, setSirenSettings] = useState<PresenceSirenSettings>(() =>
-    getPresenceSirenSettings(activeUser.id)
-  );
-  const [sirenPlayback, setSirenPlayback] = useState(() => presenceSirenEngine.getState());
-
-  useEffect(() => {
-    setSirenSettings(getPresenceSirenSettings(activeUser.id));
-    const onSirenChange = () => setSirenSettings(getPresenceSirenSettings(activeUser.id));
-    window.addEventListener(PRESENCE_SIREN_SETTINGS_UPDATED_EVENT, onSirenChange);
-    const unsubAudio = presenceSirenEngine.subscribe(setSirenPlayback);
-    return () => {
-      window.removeEventListener(PRESENCE_SIREN_SETTINGS_UPDATED_EVENT, onSirenChange);
-      unsubAudio();
-    };
-  }, [activeUser.id]);
+  const [workspaceTab, setWorkspaceTab] = useState<
+    'today' | 'permissions' | 'calculator' | 'alerts' | 'systems'
+  >('today');
 
   // Inline editors inside the 3 punch cards
   const [isCheckInEditOpen, setIsCheckInEditOpen] = useState(false);
@@ -425,11 +415,17 @@ export const TeacherAttendanceSystemView: React.FC<TeacherAttendanceSystemViewPr
     return () => window.clearTimeout(t);
   }, [toast]);
 
-  // Live 1-second clock for accurate countdown
+  // Live 1-second clock for accurate countdown (runs only while tab is active & visible)
   useEffect(() => {
-    const timer = window.setInterval(() => setNow(new Date()), 1000);
+    if (!isActive) return;
+    setNow(new Date());
+    const timer = window.setInterval(() => {
+      if (!document.hidden) {
+        setNow(new Date());
+      }
+    }, 1000);
     return () => window.clearInterval(timer);
-  }, []);
+  }, [isActive]);
 
   // ESC closes reference modal when fullscreen viewer is not open
   useEffect(() => {
@@ -613,20 +609,33 @@ export const TeacherAttendanceSystemView: React.FC<TeacherAttendanceSystemViewPr
     );
   };
 
+  const handleSelectActiveStageWorkMode = (mode: StageWorkMode) => {
+    if (isKindergartenStage) {
+      handleSelectKindergartenWorkMode(mode);
+    } else if (isPrimaryStage) {
+      handleSelectPrimaryWorkMode(mode);
+    } else if (isMiddleStage) {
+      handleSelectMiddleWorkMode(mode);
+    } else if (isHighStage) {
+      handleSelectHighWorkMode(mode);
+    }
+  };
+
   // Effective arrival time for live calculations
   const activeArrival24 = punches.checkIn?.time24 || stagePresenceCfg.officialStart24;
 
-  // Evaluate today's saved permission against current stage & check-in
+  // Evaluate today's saved permission against current stage, work mode & check-in
   const activePermissionEval = useMemo(() => {
     if (!todayPermission) return null;
     return evaluateTeacherStagePermissionExemption({
       stage: selectedStage,
+      stageWorkMode: activeStageWorkMode,
       type: todayPermission.type,
       startTime24: todayPermission.startTime24,
       endTime24: todayPermission.endTime24,
       arrivalTime24: punches.checkIn?.time24 || null,
     });
-  }, [todayPermission, selectedStage, punches.checkIn?.time24]);
+  }, [todayPermission, selectedStage, activeStageWorkMode, punches.checkIn?.time24]);
 
   // Main live stage schedule calculation
   const stageSchedule = useMemo(() => {
@@ -731,37 +740,6 @@ export const TeacherAttendanceSystemView: React.FC<TeacherAttendanceSystemViewPr
     };
   }, [effectivePresenceWindow, now]);
 
-  const sirenTriggers = useMemo(
-    () =>
-      computePresenceSirenTriggers(
-        sirenSettings,
-        effectivePresenceWindow.start24,
-        effectivePresenceWindow.end24
-      ),
-    [sirenSettings, effectivePresenceWindow.start24, effectivePresenceWindow.end24]
-  );
-
-  const handleToggleQuickSirenTest = () => {
-    presenceSirenEngine.unlockAudio();
-    if (sirenPlayback.playing) {
-      presenceSirenEngine.stop();
-      setToast({ type: 'success', text: 'تم إيقاف صفارة الإنذار.' });
-      return;
-    }
-    const ok = presenceSirenEngine.start(sirenSettings.sirenStyle, sirenSettings.volume, 'test');
-    if (ok) {
-      setToast({
-        type: 'warning',
-        text: 'صفارة الإنذار تعمل الآن — اضغط «إيقاف» لإسكات الصوت.',
-      });
-    } else {
-      setToast({
-        type: 'warning',
-        text: 'تعذّر تشغيل الصوت في المتصفح الحالي — تأكد من إلغاء كتم الصوت.',
-      });
-    }
-  };
-
   // Live draft previews inside inline editors
   const checkInDraftPreview = useMemo(() => {
     const isMorningPerm = todayPermission?.type === 'morning';
@@ -791,12 +769,13 @@ export const TeacherAttendanceSystemView: React.FC<TeacherAttendanceSystemViewPr
   const formPermissionEval = useMemo(() => {
     return evaluateTeacherStagePermissionExemption({
       stage: selectedStage,
+      stageWorkMode: activeStageWorkMode,
       type: permType,
       startTime24: permStart24,
       endTime24: permEnd24,
       arrivalTime24: punches.checkIn?.time24 || null,
     });
-  }, [selectedStage, permType, permStart24, permEnd24, punches.checkIn?.time24]);
+  }, [selectedStage, activeStageWorkMode, permType, permStart24, permEnd24, punches.checkIn?.time24]);
 
   // Helper to re-sync auto-exempt presence whenever check-in or permission changes
   const resyncAutoExemptForToday = useCallback(
@@ -811,6 +790,7 @@ export const TeacherAttendanceSystemView: React.FC<TeacherAttendanceSystemViewPr
       }
       const ev = evaluateTeacherStagePermissionExemption({
         stage,
+        stageWorkMode: activeStageWorkMode,
         type: nextPerm.type,
         startTime24: nextPerm.startTime24,
         endTime24: nextPerm.endTime24,
@@ -828,7 +808,7 @@ export const TeacherAttendanceSystemView: React.FC<TeacherAttendanceSystemViewPr
         removeTeacherStageAutoExemptPresence(activeUser.id);
       }
     },
-    [activeUser.id, activeUser.name]
+    [activeUser.id, activeUser.name, activeStageWorkMode]
   );
 
   // ==================== Punch Actions ====================
@@ -961,8 +941,8 @@ export const TeacherAttendanceSystemView: React.FC<TeacherAttendanceSystemViewPr
 
   const commitCheckOutTime = (rawTime24: string, method: 'instant' | 'manual') => {
     const clampedMin = Math.max(
-      10 * 60,
-      Math.min(18 * 60, parseHHMMToMinutes(rawTime24, 13 * 60))
+      0,
+      Math.min(23 * 60 + 59, parseHHMMToMinutes(rawTime24, parseHHMMToMinutes(getNowHHMM(new Date()), 13 * 60)))
     );
     const time24 = formatHHMM(clampedMin);
     const requiredDepMin = stageSchedule.departureMinutes;
@@ -978,10 +958,10 @@ export const TeacherAttendanceSystemView: React.FC<TeacherAttendanceSystemViewPr
       method,
       notes:
         earlyDiff > 0
-          ? `انصراف مبكر قبل الموعد بـ ${earlyDiff} دقيقة (المطلوب ${stageSchedule.departureTime12Ar})`
+          ? `انصراف موثّق (${formatTimeHHMM12Ar(time24)}) · مبكر قبل الموعد بـ ${earlyDiff} دقيقة (المطلوب ${stageSchedule.departureTime12Ar})`
           : isStageRegularMode
-          ? `مطابق لموعد الانصراف الرسمي (${stageSchedule.departureTime12Ar})`
-          : `مطابق لموعد الانصراف المرن (${stageSchedule.departureTime12Ar})`,
+          ? `انصراف موثّق (${formatTimeHHMM12Ar(time24)}) · مطابق للموعد الرسمي (${stageSchedule.departureTime12Ar})`
+          : `انصراف موثّق (${formatTimeHHMM12Ar(time24)}) · مطابق للموعد المرن (${stageSchedule.departureTime12Ar})`,
     });
 
     setDraftCheckOut24(time24);
@@ -991,18 +971,15 @@ export const TeacherAttendanceSystemView: React.FC<TeacherAttendanceSystemViewPr
 
     showToast(
       earlyDiff > 0
-        ? `تم تسجيل الانصراف (${formatTimeHHMM12Ar(time24)}) — مبكر بـ ${earlyDiff} دقيقة عن ${stageSchedule.departureTime12Ar}`
-        : `تم تسجيل انصراف ${STAGE_LABELS[selectedStage].full} (${formatTimeHHMM12Ar(time24)}) ✓`,
+        ? `تم توثيق الانصراف (${formatTimeHHMM12Ar(time24)}) — مبكر بـ ${earlyDiff} دقيقة عن ${stageSchedule.departureTime12Ar}`
+        : `تم توثيق انصراف ${STAGE_LABELS[selectedStage].full} (${formatTimeHHMM12Ar(time24)}) ✓`,
       earlyDiff > 0 ? 'warning' : 'success'
     );
   };
 
   const handleInstantCheckOut = () => {
     const now24 = getNowHHMM(new Date());
-    const nowMin = parseHHMMToMinutes(now24, 13 * 60);
-    const target24 =
-      nowMin >= 10 * 60 && nowMin <= 18 * 60 ? now24 : stageSchedule.departureTime24;
-    commitCheckOutTime(target24, 'instant');
+    commitCheckOutTime(now24, 'instant');
   };
 
   const handleClearCheckOut = () => {
@@ -1016,7 +993,11 @@ export const TeacherAttendanceSystemView: React.FC<TeacherAttendanceSystemViewPr
 
   // ==================== Work Permission Actions ====================
   const handleTogglePermissionPanel = () => {
-    if (!isPermissionPanelOpen) {
+    const shouldOpen = workspaceTab !== 'permissions' ? true : !isPermissionPanelOpen;
+    if (workspaceTab !== 'permissions') {
+      setWorkspaceTab('permissions');
+    }
+    if (shouldOpen) {
       setIsCheckInEditOpen(false);
       setIsPresenceEditOpen(false);
       setIsCheckOutEditOpen(false);
@@ -1028,7 +1009,7 @@ export const TeacherAttendanceSystemView: React.FC<TeacherAttendanceSystemViewPr
         setPermReason(todayPermission.reason || 'مراجعة طبية');
       }
     }
-    setIsPermissionPanelOpen((prev) => !prev);
+    setIsPermissionPanelOpen(shouldOpen);
   };
 
   const handleChangePermType = (nextType: WorkPermissionType) => {
@@ -1102,6 +1083,7 @@ export const TeacherAttendanceSystemView: React.FC<TeacherAttendanceSystemViewPr
   };
 
   const handleEditPermissionRow = (rec: TeacherStageWorkPermissionRecord) => {
+    setWorkspaceTab('permissions');
     setIsPermissionPanelOpen(true);
     setEditingPermissionId(rec.id);
     setPermType(rec.type);
@@ -1125,6 +1107,7 @@ export const TeacherAttendanceSystemView: React.FC<TeacherAttendanceSystemViewPr
 
   const handleSelectMinuteRow = (arrivalTime24: string) => {
     setDraftCheckIn24(arrivalTime24);
+    setWorkspaceTab('today');
     setIsReferenceModalOpen(false);
     setIsPermissionPanelOpen(false);
     setIsPresenceEditOpen(false);
@@ -1348,12 +1331,10 @@ export const TeacherAttendanceSystemView: React.FC<TeacherAttendanceSystemViewPr
         countdownValue = 'جاهز ✓';
         countdownCaption = 'للانصراف الآن';
       } else {
-        nextStepTitle = isStageRegularMode
-          ? `الخطوة القادمة: الانصراف الرسمي الساعة ${stageSchedule.departureTime12Ar}`
-          : `الخطوة القادمة: الانصراف المرن الساعة ${stageSchedule.departureTime12Ar}`;
+        nextStepTitle = `الخطوة القادمة: الوقت المطلوب في الانصراف الساعة ${stageSchedule.departureTime12Ar}`;
         nextStepHint = isStageRegularMode
           ? `موعد الانصراف الثابت (${stageSchedule.departureTime12Ar} · سماحية 0 د) · مدة البقاء (${activeDurationLabelAr}).`
-          : `نطاق الانصراف المرن للمرحلة: ${stageGraceCfg.graceEndBandAr} · مدة البقاء (${activeDurationLabelAr}).`;
+          : `نطاق الانصراف للمرحلة: ${stageGraceCfg.graceEndBandAr} · مدة البقاء (${activeDurationLabelAr}).`;
         countdownValue = formatCountdown(requiredDepMin * 60 - nowTotalSec);
         countdownCaption = 'على موعد الانصراف';
       }
@@ -1469,69 +1450,42 @@ export const TeacherAttendanceSystemView: React.FC<TeacherAttendanceSystemViewPr
 
   return (
     <div className="space-y-4 pb-24" dir="rtl">
-      {/* Main Unified Teacher Attendance Console (Matching HQ Executive Console) */}
+      {/* Unified Executive Header + 4-Tab Workspace Navigation */}
       <section
         aria-label="بصمة المعلمين والدوام المرن للمراحل التعليمية الأربع"
         className="rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 overflow-hidden"
       >
-        {/* Zone 1: Executive Header + 4-Stage Selector + Live Clock */}
-        <div className="px-4 py-4 sm:px-6 border-b border-slate-200 dark:border-slate-800 flex flex-col xl:flex-row xl:items-center justify-between gap-4">
+        {/* Top Header Row: Title, 4-Stage Selector, Work Mode Switch & Live Clock */}
+        <div className="px-4 py-4 sm:px-6 border-b border-slate-200 dark:border-slate-800 flex flex-col xl:flex-row xl:items-center justify-between gap-3.5">
           <div className="min-w-0">
-            <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1">
+            <div className="flex flex-wrap items-center gap-x-2.5 gap-y-0.5">
               <h1 className="text-lg sm:text-xl font-bold text-slate-900 dark:text-white tracking-tight text-balance">
-                بصمة المعلمين والدوام المرن
+                بصمة المعلمين
               </h1>
-              <span className="text-xs font-mono tabular-nums font-semibold text-emerald-700 dark:text-emerald-400">
-                {liveShift.completedCount} / 3 موثّقة
+              <span className="text-xs font-mono tabular-nums font-bold text-emerald-700 dark:text-emerald-400">
+                · {liveShift.completedCount}/3 موثّقة
               </span>
             </div>
-            <p className="text-xs text-slate-500 dark:text-slate-400 mt-1">
+            <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
               {arabicDateLabel} · {STAGE_LABELS[selectedStage].full} ·{' '}
-              {isKindergartenStage ? (
-                <span className="font-mono tabular-nums text-slate-700 dark:text-slate-300">
-                  {activeKindergartenSystem.shortLabelAr} ({activeKindergartenSystem.systemCode}) ·{' '}
-                  {isKindergartenRegularMode
-                    ? `${activeKindergartenSystem.start12Ar} – ${activeKindergartenSystem.end12Ar} (سماح 30 د)`
-                    : `${stageGraceCfg.graceStartBandAr} · ${activeKindergartenSystem.durationLabelAr}`}
-                </span>
-              ) : isPrimaryStage ? (
-                <span className="font-mono tabular-nums text-slate-700 dark:text-slate-300">
-                  {activePrimarySystem.shortLabelAr} ({activePrimarySystem.systemCode}) ·{' '}
-                  {isPrimaryRegularMode
-                    ? `${activePrimarySystem.start12Ar} – ${activePrimarySystem.end12Ar} (سماح 30 د)`
-                    : `${stageGraceCfg.graceStartBandAr} · 6 ساعات`}
-                </span>
-              ) : isMiddleStage ? (
-                <span className="font-mono tabular-nums text-slate-700 dark:text-slate-300">
-                  {activeMiddleSystem.shortLabelAr} ({activeMiddleSystem.systemCode}) ·{' '}
-                  {isMiddleRegularMode
-                    ? `${activeMiddleSystem.start12Ar} – ${activeMiddleSystem.end12Ar} (سماح 30 د)`
-                    : `${stageGraceCfg.graceStartBandAr} · ${activeMiddleSystem.durationLabelAr}`}
-                </span>
-              ) : isHighStage ? (
-                <span className="font-mono tabular-nums text-slate-700 dark:text-slate-300">
-                  {activeHighSystem.shortLabelAr} ({activeHighSystem.systemCode}) ·{' '}
-                  {isHighRegularMode
-                    ? `${activeHighSystem.start12Ar} – ${activeHighSystem.end12Ar} (سماح 30 د)`
-                    : `${stageGraceCfg.graceStartBandAr} · ${activeHighSystem.durationLabelAr}`}
-                </span>
-              ) : (
-                <>
-                  السماح{' '}
-                  <span className="font-mono tabular-nums text-slate-700 dark:text-slate-300">
-                    {stageGraceCfg.graceStartBandAr}
-                  </span>
-                </>
-              )}
+              <span className="font-mono tabular-nums text-slate-700 dark:text-slate-300">
+                {isKindergartenStage
+                  ? `${activeKindergartenSystem.shortLabelAr} (${activeKindergartenSystem.systemCode})`
+                  : isPrimaryStage
+                  ? `${activePrimarySystem.shortLabelAr} (${activePrimarySystem.systemCode})`
+                  : isMiddleStage
+                  ? `${activeMiddleSystem.shortLabelAr} (${activeMiddleSystem.systemCode})`
+                  : `${activeHighSystem.shortLabelAr} (${activeHighSystem.systemCode})`}
+              </span>
             </p>
           </div>
 
-          <div className="flex flex-wrap items-center gap-2.5 shrink-0">
+          <div className="flex flex-wrap items-center gap-2 shrink-0">
             {/* 4-Stage Segmented Switcher */}
             <div
-              role="tablist"
+              role="group"
               aria-label="اختيار المرحلة التعليمية"
-              className="inline-flex items-center p-0.5 rounded-xl bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700"
+              className="inline-flex items-center p-0.5 rounded-xl bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 overflow-x-auto no-scrollbar max-w-full"
             >
               {STAGE_ORDER.map((stg) => {
                 const isSelected = selectedStage === stg;
@@ -1539,10 +1493,9 @@ export const TeacherAttendanceSystemView: React.FC<TeacherAttendanceSystemViewPr
                   <button
                     key={stg}
                     type="button"
-                    role="tab"
-                    aria-selected={isSelected}
+                    aria-pressed={isSelected}
                     onClick={() => handleSelectStage(stg)}
-                    className={`min-h-[36px] px-2.5 sm:px-3 py-1 rounded-lg text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
+                    className={`min-h-[36px] px-2.5 sm:px-3 py-1 rounded-lg text-xs font-bold transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
                       isSelected
                         ? 'bg-white dark:bg-slate-900 text-slate-900 dark:text-white shadow-xs'
                         : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
@@ -1554,6 +1507,38 @@ export const TeacherAttendanceSystemView: React.FC<TeacherAttendanceSystemViewPr
               })}
             </div>
 
+            {/* Compact Flexible / Regular Work Mode Switch */}
+            <div
+              role="group"
+              aria-label="نظام الدوام: مرن أو عادي"
+              className="inline-flex items-center p-0.5 rounded-xl bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700"
+            >
+              <button
+                type="button"
+                aria-pressed={activeStageWorkMode === 'flexible'}
+                onClick={() => handleSelectActiveStageWorkMode('flexible')}
+                className={`min-h-[36px] px-3 py-1 rounded-lg text-xs font-bold transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
+                  activeStageWorkMode === 'flexible'
+                    ? 'bg-white dark:bg-slate-900 text-emerald-700 dark:text-emerald-400 shadow-xs'
+                    : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
+                }`}
+              >
+                مرن
+              </button>
+              <button
+                type="button"
+                aria-pressed={activeStageWorkMode === 'regular'}
+                onClick={() => handleSelectActiveStageWorkMode('regular')}
+                className={`min-h-[36px] px-3 py-1 rounded-lg text-xs font-bold transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
+                  activeStageWorkMode === 'regular'
+                    ? 'bg-white dark:bg-slate-900 text-slate-900 dark:text-white shadow-xs'
+                    : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
+                }`}
+              >
+                عادي
+              </button>
+            </div>
+
             {/* Live Clock */}
             <div className="flex items-center gap-1.5 px-3 min-h-[38px] rounded-xl bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 text-slate-900 dark:text-white font-mono tabular-nums text-sm font-bold shrink-0">
               <Clock className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400 shrink-0" />
@@ -1562,96 +1547,96 @@ export const TeacherAttendanceSystemView: React.FC<TeacherAttendanceSystemViewPr
           </div>
         </div>
 
-        {/* Secondary Utility Toolbar (Quiet, Single-Line, Scannable) */}
-        <div className="px-4 py-2.5 sm:px-6 border-b border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/40 flex flex-wrap items-center justify-between gap-2">
-          <div className="flex flex-wrap items-center gap-2">
-            <button
-              type="button"
-              onClick={handleTogglePermissionPanel}
-              aria-expanded={isPermissionPanelOpen}
-              className={`min-h-[36px] px-3 py-1.5 rounded-xl border text-xs font-semibold flex items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
-                isPermissionPanelOpen || todayPermission
-                  ? 'border-emerald-300 dark:border-emerald-700 bg-emerald-50 dark:bg-emerald-950/40 text-emerald-800 dark:text-emerald-300'
-                  : 'border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-700 dark:text-slate-200'
-              }`}
-            >
-              <CalendarClock className="w-3.5 h-3.5 shrink-0" />
-              <span>{todayPermission ? 'استئذان اليوم' : 'تسجيل استئذان'}</span>
-              <span className="font-mono tabular-nums text-[11px] opacity-80">
-                ({monthlyPermissions.usedCount}/{monthlyPermissions.maxCount} ·{' '}
-                {monthlyPermissions.remainingHours} س)
-              </span>
-            </button>
+        {/* Clean 4-Tab Workspace Bar + Quiet Utility Links */}
+        <div className="px-4 py-2.5 sm:px-6 border-b border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/40 flex flex-col lg:flex-row lg:items-center justify-between gap-2.5">
+          <div
+            role="tablist"
+            aria-label="أقسام بصمة المعلمين"
+            className="flex items-center gap-1 p-1 rounded-xl bg-slate-200/70 dark:bg-slate-800/90 overflow-x-auto no-scrollbar"
+          >
+            {(
+              [
+                { id: 'today', label: 'بصمة اليوم', icon: Fingerprint },
+                {
+                  id: 'permissions',
+                  label: `الاستئذانات (${monthlyPermissions.usedCount}/${monthlyPermissions.maxCount})`,
+                  icon: CalendarClock,
+                },
+                { id: 'calculator', label: 'حاسبة الاستئذان', icon: Calculator },
+                { id: 'alerts', label: 'التنبيهات والصفارة', icon: Bell },
+                { id: 'systems', label: 'الأنظمة والالتزام', icon: Layers },
+              ] as Array<{
+                id: 'today' | 'permissions' | 'calculator' | 'alerts' | 'systems';
+                label: string;
+                icon: React.ElementType;
+              }>
+            ).map((tab) => {
+              const Icon = tab.icon;
+              const isSelected = workspaceTab === tab.id;
+              return (
+                <button
+                  key={tab.id}
+                  type="button"
+                  role="tab"
+                  aria-selected={isSelected}
+                  onClick={() => setWorkspaceTab(tab.id)}
+                  className={`min-h-[36px] px-3.5 py-1.5 rounded-lg text-xs font-bold flex items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
+                    isSelected
+                      ? 'bg-white dark:bg-slate-900 text-slate-900 dark:text-white shadow-xs'
+                      : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
+                  }`}
+                >
+                  <Icon className="w-3.5 h-3.5 shrink-0" />
+                  <span>{tab.label}</span>
+                </button>
+              );
+            })}
+          </div>
 
+          <div className="flex flex-wrap items-center gap-1.5 shrink-0">
             <button
               type="button"
               onClick={() => {
                 setReferenceTab('minutes');
                 setIsReferenceModalOpen(true);
               }}
-              className="min-h-[36px] px-3 py-1.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-700 dark:text-slate-200 text-xs font-semibold flex items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap shrink-0"
+              className="min-h-[34px] px-2.5 py-1 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-700 dark:text-slate-200 text-xs font-semibold flex items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap shrink-0"
             >
               <FileText className="w-3.5 h-3.5 shrink-0" />
-              <span>مرجع الدوام والنشرات</span>
+              <span>المرجع والنشرات</span>
             </button>
 
             <button
               type="button"
               onClick={() => setIsMonthlySheetOpen(true)}
-              className="min-h-[36px] px-3 py-1.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-700 dark:text-slate-200 text-xs font-semibold flex items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap shrink-0"
+              className="min-h-[34px] px-2.5 py-1 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-700 dark:text-slate-200 text-xs font-semibold flex items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap shrink-0"
             >
               <FileDown className="w-3.5 h-3.5 shrink-0" />
-              <span>كشف الدوام (PDF)</span>
-            </button>
-
-            <button
-              type="button"
-              onClick={() => {
-                presenceSirenEngine.unlockAudio();
-                setIsSirenSettingsOpen((prev) => !prev);
-              }}
-              aria-expanded={isSirenSettingsOpen}
-              className={`min-h-[36px] px-3 py-1.5 rounded-xl border text-xs font-semibold flex items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
-                sirenPlayback.playing
-                  ? 'border-rose-400 dark:border-rose-700 bg-rose-50 dark:bg-rose-950/50 text-rose-800 dark:text-rose-200'
-                  : isSirenSettingsOpen || sirenSettings.enabled
-                  ? 'border-amber-300 dark:border-amber-700 bg-amber-50 dark:bg-amber-950/40 text-amber-800 dark:text-amber-300'
-                  : 'border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-700 dark:text-slate-200'
-              }`}
-            >
-              <BellRing className={`w-3.5 h-3.5 shrink-0 ${sirenPlayback.playing ? 'animate-pulse' : ''}`} />
-              <span>صفارة التواجد</span>
-              <span className="font-mono tabular-nums text-[11px] opacity-85">
-                {sirenPlayback.playing
-                  ? 'تعمل الآن'
-                  : sirenSettings.enabled && sirenTriggers[0]
-                  ? formatTimeHHMM12Ar(sirenTriggers[0].time24)
-                  : 'متوقفة'}
-              </span>
+              <span>كشف PDF</span>
             </button>
 
             <button
               type="button"
               onClick={() => setIsActualDaysReaderOpen(true)}
-              className="min-h-[36px] px-3 py-1.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-700 dark:text-slate-200 text-xs font-semibold flex items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap shrink-0"
+              className="min-h-[34px] px-2.5 py-1 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-700 dark:text-slate-200 text-xs font-semibold flex items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap shrink-0"
             >
               <FileSearch className="w-3.5 h-3.5 shrink-0" />
-              <span>حاسبة الأيام الفعلية</span>
+              <span>الأيام الفعلية</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={handleCopyTodaySummary}
+              className="min-h-[34px] px-2.5 py-1 rounded-lg text-xs font-medium text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white hover:bg-slate-200/60 dark:hover:bg-slate-800 flex items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap shrink-0"
+            >
+              {copiedSummary ? (
+                <Check className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400 shrink-0" />
+              ) : (
+                <Copy className="w-3.5 h-3.5 shrink-0" />
+              )}
+              <span>{copiedSummary ? 'تم النسخ' : 'نسخ الملخص'}</span>
             </button>
           </div>
-
-          <button
-            type="button"
-            onClick={handleCopyTodaySummary}
-            className="min-h-[34px] px-2.5 py-1 rounded-lg text-xs font-medium text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white hover:bg-slate-200/60 dark:hover:bg-slate-800 flex items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap shrink-0"
-          >
-            {copiedSummary ? (
-              <Check className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400 shrink-0" />
-            ) : (
-              <Copy className="w-3.5 h-3.5 shrink-0" />
-            )}
-            <span>{copiedSummary ? 'تم النسخ' : 'نسخ ملخص اليوم'}</span>
-          </button>
         </div>
 
         {/* Transient Toast Feedback Strip */}
@@ -1676,38 +1661,9 @@ export const TeacherAttendanceSystemView: React.FC<TeacherAttendanceSystemViewPr
           </div>
         )}
 
-        {/* Kindergarten Stage Side-by-Side Comparison: Regular (3094) vs Flexible (3454) */}
-        {isKindergartenStage && (
-          <KindergartenStageSystemsComparison
-            activeMode={kindergartenWorkMode}
-            onSelectMode={handleSelectKindergartenWorkMode}
-          />
-        )}
-
-        {/* Primary Stage Side-by-Side Comparison: Regular (3095) vs Flexible (3434) */}
-        {isPrimaryStage && (
-          <PrimaryStageSystemsComparison
-            activeMode={primaryWorkMode}
-            onSelectMode={handleSelectPrimaryWorkMode}
-          />
-        )}
-
-        {/* Middle Stage Side-by-Side Comparison: Regular (3096) vs Flexible (3435) */}
-        {isMiddleStage && (
-          <MiddleStageSystemsComparison
-            activeMode={middleWorkMode}
-            onSelectMode={handleSelectMiddleWorkMode}
-          />
-        )}
-
-        {/* High School Stage Side-by-Side Comparison: Regular (3097) vs Flexible (3436) */}
-        {isHighStage && (
-          <HighStageSystemsComparison
-            activeMode={highWorkMode}
-            onSelectMode={handleSelectHighWorkMode}
-          />
-        )}
-
+        {/* TAB 1: Today's Daily Teacher Punch Console (Default Clean Focused View) */}
+        {workspaceTab === 'today' && (
+          <>
         {/* Zone 2: Smart "Next Step" Banner + Live Countdown + Shift Progress Bar */}
         <div className="px-4 py-4 sm:px-6 border-b border-slate-200 dark:border-slate-800 bg-slate-50/40 dark:bg-slate-950/20 space-y-4">
           <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
@@ -1835,7 +1791,7 @@ export const TeacherAttendanceSystemView: React.FC<TeacherAttendanceSystemViewPr
                   الانصراف:
                 </span>
                 <span>
-                  {punches.checkOut ? punches.checkOut.time12Ar : stageSchedule.departureTime12Ar}
+                  {stageSchedule.departureTime12Ar}
                 </span>
               </div>
             </div>
@@ -1855,9 +1811,13 @@ export const TeacherAttendanceSystemView: React.FC<TeacherAttendanceSystemViewPr
                 {formatTimeHHMM12Ar(todayPermission.endTime24)}
               </span>
               <span className="text-slate-500 dark:text-slate-400">· {todayPermission.reason}</span>
-              {effectivePresenceWindow.isExempt && (
+              {effectivePresenceWindow.isExempt ? (
                 <span className="font-semibold text-emerald-700 dark:text-emerald-400">
                   · معفي من بصمة التواجد تلقائياً ✓
+                </span>
+              ) : (
+                <span className="font-semibold text-amber-700 dark:text-amber-400">
+                  · مطلوب بصمة التواجد ({effectivePresenceWindow.range12Ar})
                 </span>
               )}
             </div>
@@ -2037,6 +1997,7 @@ export const TeacherAttendanceSystemView: React.FC<TeacherAttendanceSystemViewPr
                   const permExemption = todayPermission
                     ? evaluateTeacherStagePermissionExemption({
                         stage: selectedStage,
+                        stageWorkMode: activeStageWorkMode,
                         type: todayPermission.type,
                         startTime24: todayPermission.startTime24,
                         endTime24: todayPermission.endTime24,
@@ -2219,49 +2180,45 @@ export const TeacherAttendanceSystemView: React.FC<TeacherAttendanceSystemViewPr
                 </div>
               </div>
 
-              {effectivePresenceWindow.isExempt ? (
-                <div>
-                  <div className="text-2xl sm:text-3xl font-bold text-emerald-700 dark:text-emerald-400 tracking-tight">
-                    غير ملزم (معفي) ✓
-                  </div>
-                  <p className="text-xs text-slate-600 dark:text-slate-400 mt-1 leading-relaxed">
-                    {effectivePresenceWindow.exemptionReason ||
-                      `تم توثيق الإعفاء التلقائي لفترة التواجد (${effectivePresenceWindow.range12Ar}).`}
-                  </p>
+              <div>
+                <div className="text-xl sm:text-2xl font-bold font-mono tabular-nums text-slate-900 dark:text-white tracking-tight">
+                  {formatTimeHHMM12Ar(effectivePresenceWindow.start24)} –{' '}
+                  {formatTimeHHMM12Ar(effectivePresenceWindow.end24)}
                 </div>
-              ) : (
-                <div>
-                  <div className="text-3xl font-bold font-mono tabular-nums text-slate-900 dark:text-white tracking-tight">
-                    {punches.presence
-                      ? punches.presence.time12Ar
-                      : formatTimeHHMM12Ar(effectivePresenceWindow.start24)}
+                {effectivePresenceWindow.isExempt ? (
+                  <div className="mt-1.5 space-y-0.5">
+                    <div className="inline-flex items-center gap-1.5 text-sm font-bold text-emerald-700 dark:text-emerald-400">
+                      <CheckCircle2 className="w-4 h-4 shrink-0" />
+                      <span>غير ملزم</span>
+                    </div>
+                    {effectivePresenceWindow.exemptionReason && (
+                      <p className="text-[11px] text-slate-500 dark:text-slate-400 leading-snug">
+                        {effectivePresenceWindow.exemptionReason}
+                      </p>
+                    )}
                   </div>
+                ) : punches.presence ? (
+                  <div className="mt-1.5 inline-flex items-center gap-1.5 text-sm font-bold text-emerald-700 dark:text-emerald-400">
+                    <CheckCircle2 className="w-4 h-4 shrink-0" />
+                    <span>موثق</span>
+                  </div>
+                ) : (
                   <p
                     className={`text-xs mt-1 font-medium ${
-                      punches.presence
-                        ? punches.presence.isWithinAllowedWindow !== false
-                          ? 'text-emerald-700 dark:text-emerald-400'
-                          : 'text-amber-700 dark:text-amber-400'
-                        : livePresenceStatus.state === 'active'
+                      livePresenceStatus.state === 'active'
                         ? 'text-amber-700 dark:text-amber-400 font-semibold'
                         : 'text-slate-500 dark:text-slate-400'
                     }`}
                   >
-                    {punches.presence
-                      ? punches.presence.isWithinAllowedWindow !== false
-                        ? punches.presence.method === 'manual'
-                          ? 'تم التوثيق يدوياً ضمن النافذة ✓'
-                          : 'تم توثيق بصمة التواجد ضمن النافذة ✓'
-                        : 'تم التسجيل خارج النافذة الرسمية'
-                      : livePresenceStatus.label}
+                    {livePresenceStatus.label}
                   </p>
-                </div>
-              )}
+                )}
+              </div>
 
               <div className="pt-2.5 border-t border-slate-100 dark:border-slate-800/80 grid grid-cols-2 gap-3 text-xs font-mono tabular-nums">
                 <div>
                   <span className="font-sans text-[11px] text-slate-500 dark:text-slate-400 block">
-                    بداية النافذة
+                    بداية الوقت
                   </span>
                   <span className="font-bold text-amber-700 dark:text-amber-400">
                     {formatTimeHHMM12Ar(effectivePresenceWindow.start24)}
@@ -2269,70 +2226,11 @@ export const TeacherAttendanceSystemView: React.FC<TeacherAttendanceSystemViewPr
                 </div>
                 <div>
                   <span className="font-sans text-[11px] text-slate-500 dark:text-slate-400 block">
-                    نهاية النافذة (60 د)
+                    نهاية الوقت
                   </span>
                   <span className="font-bold text-slate-800 dark:text-slate-200">
                     {formatTimeHHMM12Ar(effectivePresenceWindow.end24)}
                   </span>
-                </div>
-              </div>
-
-              {/* Presence Proof Siren Quick Control Strip */}
-              <div className="pt-2 border-t border-slate-100 dark:border-slate-800/80 flex items-center justify-between gap-2 text-[11px]">
-                <div className="flex items-center gap-1.5 min-w-0">
-                  <BellRing
-                    className={`w-3.5 h-3.5 shrink-0 ${
-                      sirenPlayback.playing
-                        ? 'text-rose-600 dark:text-rose-400 animate-pulse'
-                        : sirenSettings.enabled
-                        ? 'text-amber-600 dark:text-amber-400'
-                        : 'text-slate-400 dark:text-slate-500'
-                    }`}
-                  />
-                  <span className="text-slate-600 dark:text-slate-300 font-medium truncate">
-                    {sirenPlayback.playing
-                      ? 'صفارة الإنذار تعمل الآن'
-                      : sirenSettings.enabled && sirenTriggers[0]
-                      ? `الصفارة: ${formatTimeHHMM12Ar(sirenTriggers[0].time24)}`
-                      : 'صفارة الإنذار متوقفة'}
-                  </span>
-                </div>
-                <div className="flex items-center gap-1 shrink-0">
-                  <button
-                    type="button"
-                    onClick={handleToggleQuickSirenTest}
-                    className={`min-h-[26px] px-2 py-0.5 rounded-md border text-[11px] font-semibold flex items-center gap-1 transition-colors cursor-pointer whitespace-nowrap ${
-                      sirenPlayback.playing
-                        ? 'border-rose-400 dark:border-rose-700 bg-rose-50 dark:bg-rose-950/40 text-rose-700 dark:text-rose-300'
-                        : 'border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800/70 hover:border-amber-400 dark:hover:border-amber-600 text-slate-700 dark:text-slate-200'
-                    }`}
-                  >
-                    {sirenPlayback.playing ? (
-                      <>
-                        <Square className="w-2.5 h-2.5 shrink-0" />
-                        <span>إيقاف</span>
-                      </>
-                    ) : (
-                      <>
-                        <Volume2 className="w-3 h-3 shrink-0" />
-                        <span>تجربة</span>
-                      </>
-                    )}
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      presenceSirenEngine.unlockAudio();
-                      setIsSirenSettingsOpen((prev) => !prev);
-                    }}
-                    className={`min-h-[26px] px-2 py-0.5 rounded-md border text-[11px] font-semibold transition-colors cursor-pointer whitespace-nowrap ${
-                      isSirenSettingsOpen
-                        ? 'border-amber-400 dark:border-amber-600 bg-amber-50 dark:bg-amber-950/40 text-amber-800 dark:text-amber-300'
-                        : 'border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 hover:bg-slate-50 dark:hover:bg-slate-800 text-slate-600 dark:text-slate-300'
-                    }`}
-                  >
-                    إعدادات
-                  </button>
                 </div>
               </div>
 
@@ -2423,16 +2321,16 @@ export const TeacherAttendanceSystemView: React.FC<TeacherAttendanceSystemViewPr
                 <Clock className="w-4 h-4 shrink-0" />
                 <span>
                   {effectivePresenceWindow.isExempt
-                    ? 'توثيق اختياري (معفي)'
+                    ? 'توثيق اختياري (غير ملزم)'
                     : punches.presence
-                    ? 'تحديث بصمة التواجد'
-                    : 'تسجيل بصمة التواجد'}
+                    ? 'تحديث التوثيق'
+                    : 'توثيق بصمة التواجد'}
                 </span>
               </button>
             )}
           </div>
 
-          {/* 03 · Flexible Check-Out Card */}
+          {/* 03 · Required Check-Out Time Card */}
           <div className="p-4 sm:p-5 flex flex-col justify-between gap-4">
             <div className="space-y-3">
               <div className="flex items-center justify-between gap-2">
@@ -2441,15 +2339,7 @@ export const TeacherAttendanceSystemView: React.FC<TeacherAttendanceSystemViewPr
                     03
                   </span>
                   <h3 className="text-sm font-bold text-slate-900 dark:text-white truncate">
-                    {isKindergartenRegularMode
-                      ? 'الانصراف الرسمي (3094)'
-                      : isPrimaryRegularMode
-                      ? 'الانصراف الرسمي (3095)'
-                      : isMiddleRegularMode
-                      ? 'الانصراف الرسمي (3096)'
-                      : isHighRegularMode
-                      ? 'الانصراف الرسمي (3097)'
-                      : 'الانصراف المرن'}
+                    {punches.checkOut ? 'بصمة الانصراف (موثّقة)' : 'بصمة الانصراف'}
                   </h3>
                 </div>
 
@@ -2487,8 +2377,11 @@ export const TeacherAttendanceSystemView: React.FC<TeacherAttendanceSystemViewPr
               </div>
 
               <div>
+                <span className="block text-[11px] font-semibold mb-0.5 text-slate-500 dark:text-slate-400">
+                  موعد انصراف الموظف
+                </span>
                 <div className="text-3xl font-bold font-mono tabular-nums text-slate-900 dark:text-white tracking-tight">
-                  {punches.checkOut ? punches.checkOut.time12Ar : stageSchedule.departureTime12Ar}
+                  {stageSchedule.departureTime12Ar}
                 </div>
                 <p
                   className={`text-xs mt-1 font-medium ${
@@ -2503,20 +2396,20 @@ export const TeacherAttendanceSystemView: React.FC<TeacherAttendanceSystemViewPr
                 >
                   {punches.checkOut
                     ? earlyDepartureMinutes > 0
-                      ? `انصراف مبكر بـ ${earlyDepartureMinutes} دقيقة عن الموعد المقرر`
-                      : 'تم تسجيل الانصراف بنصاب كامل ✓'
+                      ? `تم التوثيق (${punches.checkOut.time12Ar}) · مبكر بـ ${earlyDepartureMinutes} دقيقة عن الموعد`
+                      : `تم توثيق الانصراف ✓ (${punches.checkOut.time12Ar})`
                     : liveShift.isDepartureReached
-                    ? `حان وقت الانصراف المقرر (${stageSchedule.departureTime12Ar}) ✓`
+                    ? `حان وقت الانصراف المطلوب الآن ✓`
                     : `متبقي ${formatDurationMinutesAr(
                         liveShift.minsUntilDeparture
-                      )} · المقرر ${stageSchedule.departureTime12Ar}`}
+                      )} على موعد الانصراف`}
                 </p>
               </div>
 
               <div className="pt-2.5 border-t border-slate-100 dark:border-slate-800/80 grid grid-cols-2 gap-3 text-xs font-mono tabular-nums">
                 <div>
                   <span className="font-sans text-[11px] text-slate-500 dark:text-slate-400 block">
-                    {isStageRegularMode ? 'موعد الانصراف الثابت' : 'نطاق الخروج المرن'}
+                    {isStageRegularMode ? 'موعد الانصراف الثابت' : 'نطاق الانصراف للمرحلة'}
                   </span>
                   <span className="font-bold text-rose-700 dark:text-rose-400">
                     {isKindergartenRegularMode
@@ -2553,7 +2446,7 @@ export const TeacherAttendanceSystemView: React.FC<TeacherAttendanceSystemViewPr
                   <div className="flex items-center gap-1.5">
                     <input
                       type="time"
-                      aria-label="تعديل وقت الانصراف المرن"
+                      aria-label="تعديل وقت الانصراف"
                       value={draftCheckOut24}
                       onChange={(e) => setDraftCheckOut24(e.target.value)}
                       className="flex-1 min-h-[38px] px-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 text-sm font-mono tabular-nums font-semibold text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-emerald-500/30 focus:border-emerald-500"
@@ -2561,7 +2454,7 @@ export const TeacherAttendanceSystemView: React.FC<TeacherAttendanceSystemViewPr
                     <button
                       type="button"
                       onClick={() =>
-                        setDraftCheckOut24((v) => addMinutesHHMM(v, -5, 10 * 60, 18 * 60))
+                        setDraftCheckOut24((v) => addMinutesHHMM(v, -5, 0, 23 * 60 + 59))
                       }
                       className="min-h-[38px] px-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 hover:bg-slate-100 dark:hover:bg-slate-800 text-xs font-mono font-semibold text-slate-700 dark:text-slate-200 cursor-pointer shrink-0"
                     >
@@ -2570,7 +2463,7 @@ export const TeacherAttendanceSystemView: React.FC<TeacherAttendanceSystemViewPr
                     <button
                       type="button"
                       onClick={() =>
-                        setDraftCheckOut24((v) => addMinutesHHMM(v, 5, 10 * 60, 18 * 60))
+                        setDraftCheckOut24((v) => addMinutesHHMM(v, 5, 0, 23 * 60 + 59))
                       }
                       className="min-h-[38px] px-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 hover:bg-slate-100 dark:hover:bg-slate-800 text-xs font-mono font-semibold text-slate-700 dark:text-slate-200 cursor-pointer shrink-0"
                     >
@@ -2638,432 +2531,586 @@ export const TeacherAttendanceSystemView: React.FC<TeacherAttendanceSystemViewPr
           </div>
         </div>
 
-        {/* All 4 Stages Ramadan Reference Tables (below schedule) */}
-        {isKindergartenStage && <KindergartenStageRamadanReferenceTable />}
-        {isPrimaryStage && <PrimaryStageRamadanReferenceTable />}
-        {isMiddleStage && <MiddleStageRamadanReferenceTable />}
-        {isHighStage && <HighStageRamadanReferenceTable />}
-
         {/* Quiet 1-Line Stage Official Reference Footer */}
         <div className="px-4 py-2.5 sm:px-6 border-t border-slate-200 dark:border-slate-800 bg-slate-50/60 dark:bg-slate-950/30 flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-500 dark:text-slate-400 font-mono tabular-nums">
           <span>
             {isKindergartenStage
-              ? `رياض الأطفال · عادي (3094): 06:45 ص – 12:05 م (سماح 30 د حتى 07:15 ص) · مرن (3454): 06:45 – 07:30 ص / 11:35 ص – 12:20 م (سماح 0 د)`
+              ? `رياض الأطفال · عادي (3094): 06:45 ص – 12:05 م (سماح 30 د) · مرن (3454): 06:45 – 07:30 ص / 11:35 ص – 12:20 م`
               : isPrimaryStage
-              ? `الابتدائية · عادي (3095): 06:45 ص – 01:15 م (سماح 30 د) · مرن (3434): 06:45 – 07:30 ص / 12:45 – 01:30 م (سماح 0 د)`
+              ? `الابتدائية · عادي (3095): 06:45 ص – 01:15 م (سماح 30 د) · مرن (3434): 06:45 – 07:30 ص / 12:45 – 01:30 م`
               : isMiddleStage
-              ? `المتوسطة · عادي (3096): 07:00 ص – 01:40 م (سماح 30 د حتى 07:30 ص) · مرن (3435): 06:55 – 07:40 ص / 01:05 – 01:50 م (سماح 0 د)`
+              ? `المتوسطة · عادي (3096): 07:00 ص – 01:40 م (سماح 30 د) · مرن (3435): 06:55 – 07:40 ص / 01:05 – 01:50 م`
               : isHighStage
-              ? `الثانوية · عادي (3097): 07:15 ص – 01:55 م (سماح 30 د حتى 07:45 ص) · مرن (3436): 07:10 – 07:55 ص / 01:20 – 02:05 م (سماح 0 د)`
+              ? `الثانوية · عادي (3097): 07:15 ص – 01:55 م (سماح 30 د) · مرن (3436): 07:10 – 07:55 ص / 01:20 – 02:05 م`
               : `${stageGraceCfg.shortTitle}: السماح ${stageGraceCfg.graceStartBandAr} · التواجد ${stageGraceCfg.presenceSpanAr} · الانصراف ${stageGraceCfg.graceEndBandAr}`}
           </span>
           <span>الأيام الفعلية للأعمال الممتازة: {activeActualDaysCategory.requiredDays} يوماً</span>
         </div>
+          </>
+        )}
       </section>
 
-      {/* Collapsible Presence Proof Siren Alarm Settings Panel */}
-      {isSirenSettingsOpen && (
-        <PresenceSirenSettingsPanel
-          userId={activeUser.id}
-          windowStart24={effectivePresenceWindow.start24}
-          windowEnd24={effectivePresenceWindow.end24}
-          contextLabel={`المعلمون · ${STAGE_LABELS[selectedStage].full}`}
-          isExemptToday={effectivePresenceWindow.isExempt}
-          isAlreadyRecordedToday={Boolean(
-            punches.presence && punches.presence.method !== 'auto_exempt'
-          )}
-          onClose={() => setIsSirenSettingsOpen(false)}
-          onNotify={(message, tone) =>
-            setToast({ type: tone, text: message })
-          }
-        />
-      )}
-
-      {/* Dedicated Monthly Teacher Permissions Counter & Log Section */}
-      <MonthlyPermissionsSummaryCard
-        monthKey={monthlyPermissions.monthKey}
-        usedCount={monthlyPermissions.usedCount}
-        remainingCount={monthlyPermissions.remainingCount}
-        maxCount={monthlyPermissions.maxCount}
-        usedHours={monthlyPermissions.usedHours}
-        remainingHours={monthlyPermissions.remainingHours}
-        maxHours={monthlyPermissions.maxHours}
-        subtitle={`الحد الشهري المعتمد للهيئة التعليمية (${STAGE_LABELS[selectedStage].full}) · 4 مرات / 12 ساعة`}
-        isFormOpen={isPermissionPanelOpen}
-        onToggleAddPermission={handleTogglePermissionPanel}
-        records={monthlyPermissions.records.map((rec) => ({
-          id: rec.id,
-          dateFormatted: rec.dateFormatted,
-          type: rec.type,
-          startTime24: rec.startTime24,
-          endTime24: rec.endTime24,
-          durationHours: rec.durationHours,
-          reason: rec.reason,
-          isPresenceExempt: rec.isPresenceExempt,
-          isToday: todayPermission?.id === rec.id,
-        }))}
-        onEditRecord={(id) => {
-          const found = monthlyPermissions.records.find((r) => r.id === id);
-          if (found) handleEditPermissionRow(found);
-        }}
-        onDeleteRecord={(id) => {
-          const found = monthlyPermissions.records.find((r) => r.id === id);
-          if (found) handleDeletePermissionRow(found);
-        }}
-      />
-
-      {/* Compact Monthly Compliance Strip (Single Elevation, Clean & Quiet) */}
-      <section
-        aria-label="ملخص الالتزام الشهري للمعلمين"
-        className="rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 overflow-hidden"
-      >
-        <div className="px-4 py-3 sm:px-6 border-b border-slate-200 dark:border-slate-800 flex flex-wrap items-center justify-between gap-3">
-          <div className="flex flex-wrap items-center gap-x-2.5 gap-y-0.5 min-w-0">
-            <h2 className="text-sm font-bold text-slate-900 dark:text-white">
-              ملخص الالتزام والتغيب الجزئي الشهري
-            </h2>
-            <span
-              className={`text-xs font-semibold ${
-                monthlyComplianceReport.complianceLevel === 'alert'
-                  ? 'text-rose-600 dark:text-rose-400'
-                  : monthlyComplianceReport.complianceLevel === 'caution'
-                  ? 'text-amber-700 dark:text-amber-400'
-                  : 'text-emerald-700 dark:text-emerald-400'
-              }`}
-            >
-              · {monthlyComplianceReport.complianceLevelLabelAr}
-            </span>
-          </div>
-
-          <div className="flex flex-wrap items-center gap-2 shrink-0">
-            <div className="inline-flex items-center gap-0.5 p-0.5 rounded-xl bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700">
-              <button
-                type="button"
-                onClick={() => setSelectedMonthKey((m) => shiftMonthKey(m, -1))}
-                aria-label="الشهر السابق"
-                className="min-h-[30px] w-7 rounded-lg hover:bg-white dark:hover:bg-slate-700 flex items-center justify-center text-slate-700 dark:text-slate-200 cursor-pointer"
-              >
-                <ChevronRight className="w-3.5 h-3.5" />
-              </button>
-              <span className="px-2 text-xs font-bold text-slate-900 dark:text-white whitespace-nowrap">
-                {monthlyComplianceReport.monthLabelAr}
-              </span>
-              <button
-                type="button"
-                onClick={() => setSelectedMonthKey((m) => shiftMonthKey(m, 1))}
-                aria-label="الشهر التالي"
-                className="min-h-[30px] w-7 rounded-lg hover:bg-white dark:hover:bg-slate-700 flex items-center justify-center text-slate-700 dark:text-slate-200 cursor-pointer"
-              >
-                <ChevronLeft className="w-3.5 h-3.5" />
-              </button>
-            </div>
-
-            <button
-              type="button"
-              onClick={() => setIsMonthlySheetOpen(true)}
-              className="min-h-[34px] px-3 py-1 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 hover:bg-slate-100 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-900 dark:text-white text-xs font-semibold flex items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap shrink-0"
-            >
-              <FileDown className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400 shrink-0" />
-              <span>تصدير الكشف (PDF)</span>
-            </button>
-          </div>
-        </div>
-
-        <div className="grid grid-cols-2 lg:grid-cols-4 divide-y lg:divide-y-0 lg:divide-x lg:divide-x-reverse divide-slate-200 dark:divide-slate-800">
-          <div className="px-4 py-3 sm:px-6">
-            <div className="text-[11px] text-slate-500 dark:text-slate-400">أيام الدوام المسجّلة</div>
-            <div className="text-lg font-bold font-mono tabular-nums text-slate-900 dark:text-white mt-0.5">
-              {monthlyComplianceReport.totalLoggedDays} يوم{' '}
-              <span className="text-xs font-semibold text-emerald-700 dark:text-emerald-400">
-                ({monthlyComplianceReport.complianceRatePct}%)
-              </span>
-            </div>
-          </div>
-
-          <div className="px-4 py-3 sm:px-6">
-            <div className="text-[11px] text-slate-500 dark:text-slate-400">التأخير الصباحي</div>
-            <div
-              className={`text-lg font-bold font-mono tabular-nums mt-0.5 ${
-                monthlyComplianceReport.totalMorningLateMinutes > 0
-                  ? 'text-rose-600 dark:text-rose-400'
-                  : 'text-slate-900 dark:text-white'
-              }`}
-            >
-              {monthlyComplianceReport.totalMorningLateMinutes} د
-            </div>
-          </div>
-
-          <div className="px-4 py-3 sm:px-6">
-            <div className="text-[11px] text-slate-500 dark:text-slate-400">الانصراف المبكر</div>
-            <div
-              className={`text-lg font-bold font-mono tabular-nums mt-0.5 ${
-                monthlyComplianceReport.totalEarlyDepartureMinutes > 0
-                  ? 'text-rose-600 dark:text-rose-400'
-                  : 'text-slate-900 dark:text-white'
-              }`}
-            >
-              {monthlyComplianceReport.totalEarlyDepartureMinutes} د
-            </div>
-          </div>
-
-          <div className="px-4 py-3 sm:px-6">
-            <div className="text-[11px] text-slate-500 dark:text-slate-400">
-              التغيب الجزئي · الاستئذانات
-            </div>
-            <div className="text-lg font-bold font-mono tabular-nums text-slate-900 dark:text-white mt-0.5">
-              {formatMinutesAsHoursMinsAr(monthlyComplianceReport.totalPartialAbsenceMinutes)}{' '}
-              <span className="text-xs font-medium text-slate-500 dark:text-slate-400">
-                · {monthlyComplianceReport.totalPermissionCount} ({monthlyComplianceReport.totalPermissionHours} س)
-              </span>
-            </div>
-          </div>
-        </div>
-      </section>
-
-      {/* Streamlined Work Permissions Drawer (Opens on Demand) */}
-      {isPermissionPanelOpen && (
+      {/* Quick Access Summary Strip (Visible on Today Tab — 1-Tap Jump Without Clutter) */}
+      {workspaceTab === 'today' && (
         <section
-          aria-label="إدارة الاستئذان الشهري للمعلمين"
-          className="rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 overflow-hidden"
+          aria-label="وصول سريع لأدوات بصمة المعلمين"
+          className="rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 overflow-hidden grid grid-cols-1 md:grid-cols-3 divide-y md:divide-y-0 md:divide-x md:divide-x-reverse divide-slate-200 dark:divide-slate-800"
         >
-          <div className="px-4 py-3.5 sm:px-6 border-b border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/40 flex flex-wrap items-center justify-between gap-3">
-            <div>
-              <h2 className="text-sm sm:text-base font-bold text-slate-900 dark:text-white">
-                {editingPermissionId ? 'تعديل الاستئذان' : 'تسجيل الاستئذان الشهري للمعلمين'}
-              </h2>
-              <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5 font-mono tabular-nums">
-                الرصيد المتبقي: {monthlyPermissions.remainingHours} ساعة من{' '}
-                {monthlyPermissions.maxHours} · {monthlyPermissions.remainingCount} مرات من{' '}
-                {monthlyPermissions.maxCount}
-              </p>
-            </div>
-            <button
-              type="button"
-              onClick={() => {
-                setIsPermissionPanelOpen(false);
-                setEditingPermissionId(null);
-              }}
-              aria-label="إغلاق لوحة الاستئذان"
-              className="p-2 rounded-xl text-slate-500 hover:text-slate-900 dark:text-slate-400 dark:hover:text-white hover:bg-slate-200/70 dark:hover:bg-slate-800 transition-colors cursor-pointer"
-            >
-              <X className="w-4 h-4" />
-            </button>
-          </div>
-
-          <form onSubmit={handleSavePermission} className="p-4 sm:p-6 space-y-5">
-            {/* Permission Type + Quick Duration */}
-            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-              <div
-                role="group"
-                aria-label="نوع الاستئذان"
-                className="inline-flex items-center p-0.5 rounded-xl bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 w-fit"
-              >
-                {(
-                  [
-                    { id: 'morning', label: 'بداية الدوام' },
-                    { id: 'midday', label: 'أثناء الدوام' },
-                    { id: 'evening', label: 'نهاية الدوام' },
-                  ] as const
-                ).map((item) => (
-                  <button
-                    key={item.id}
-                    type="button"
-                    onClick={() => handleChangePermType(item.id)}
-                    className={`min-h-[36px] px-3 py-1 rounded-lg text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap ${
-                      permType === item.id
-                        ? 'bg-white dark:bg-slate-900 text-slate-900 dark:text-white shadow-xs'
-                        : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
-                    }`}
-                  >
-                    {item.label}
-                  </button>
-                ))}
+          <button
+            type="button"
+            onClick={() => setWorkspaceTab('permissions')}
+            className="p-4 sm:px-5 text-right flex items-center justify-between gap-3 hover:bg-slate-50/80 dark:hover:bg-slate-800/40 transition-colors cursor-pointer"
+          >
+            <div className="flex items-center gap-3 min-w-0">
+              <div className="w-9 h-9 rounded-xl bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-200 flex items-center justify-center shrink-0">
+                <CalendarClock className="w-4 h-4" />
               </div>
-
-              <div className="flex items-center gap-1.5">
-                {([1, 2, 3] as WorkPermissionDurationHours[]).map((hrs) => (
-                  <button
-                    key={hrs}
-                    type="button"
-                    onClick={() => handleApplyPermQuickDuration(hrs)}
-                    className="min-h-[34px] px-3 py-1 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 hover:border-emerald-400 dark:hover:border-emerald-600 text-xs font-semibold text-slate-700 dark:text-slate-200 transition-colors cursor-pointer whitespace-nowrap"
-                  >
-                    {formatPermissionDurationAr(hrs)}
-                  </button>
-                ))}
-              </div>
-            </div>
-
-            {/* Time Inputs */}
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-              <div className="space-y-1.5">
-                <label
-                  htmlFor="teacher-perm-start"
-                  className="text-xs font-semibold text-slate-700 dark:text-slate-300 block"
-                >
-                  من الساعة
-                </label>
-                <input
-                  id="teacher-perm-start"
-                  type="time"
-                  value={permStart24}
-                  onChange={(e) => setPermStart24(e.target.value)}
-                  className="w-full min-h-[40px] px-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 text-sm font-mono tabular-nums font-semibold text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-emerald-500/30 focus:border-emerald-500"
-                />
-              </div>
-              <div className="space-y-1.5">
-                <label
-                  htmlFor="teacher-perm-end"
-                  className="text-xs font-semibold text-slate-700 dark:text-slate-300 block"
-                >
-                  إلى الساعة
-                </label>
-                <input
-                  id="teacher-perm-end"
-                  type="time"
-                  value={permEnd24}
-                  onChange={(e) => setPermEnd24(e.target.value)}
-                  className="w-full min-h-[40px] px-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 text-sm font-mono tabular-nums font-semibold text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-emerald-500/30 focus:border-emerald-500"
-                />
-              </div>
-            </div>
-
-            {/* Reason */}
-            <div className="space-y-2">
-              <label
-                htmlFor="teacher-perm-reason"
-                className="text-xs font-semibold text-slate-700 dark:text-slate-300 block"
-              >
-                سبب الاستئذان
-              </label>
-              <div className="flex flex-wrap items-center gap-2">
-                {PERMISSION_REASON_PRESETS.map((preset) => (
-                  <button
-                    key={preset}
-                    type="button"
-                    onClick={() => setPermReason(preset)}
-                    className={`min-h-[34px] px-3 py-1 rounded-xl border text-xs font-medium transition-colors cursor-pointer ${
-                      permReason === preset
-                        ? 'border-emerald-500 bg-emerald-50/70 dark:bg-emerald-950/40 text-emerald-800 dark:text-emerald-300'
-                        : 'border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-600 dark:text-slate-300'
-                    }`}
-                  >
-                    {preset}
-                  </button>
-                ))}
-                <input
-                  id="teacher-perm-reason"
-                  type="text"
-                  value={permReason}
-                  onChange={(e) => setPermReason(e.target.value)}
-                  placeholder="أو اكتب السبب..."
-                  className="flex-1 min-w-[180px] min-h-[34px] px-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 text-xs text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-emerald-500/30 focus:border-emerald-500"
-                />
-              </div>
-            </div>
-
-            {/* Live Exemption Verification Strip */}
-            <div
-              className={`p-3.5 rounded-xl border text-xs space-y-1 ${
-                !formPermissionEval.isValidRange
-                  ? 'border-rose-200 dark:border-rose-900/60 bg-rose-50/70 dark:bg-rose-950/20 text-rose-800 dark:text-rose-300'
-                  : formPermissionEval.isExemptFromPresence
-                  ? 'border-emerald-200 dark:border-emerald-900/60 bg-emerald-50/70 dark:bg-emerald-950/20 text-emerald-900 dark:text-emerald-200'
-                  : 'border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950/50 text-slate-700 dark:text-slate-300'
-              }`}
-            >
-              <div className="flex flex-wrap items-center justify-between gap-2 font-semibold">
-                <span>
-                  {formPermissionEval.statusLabelAr} ·{' '}
-                  <span className="font-mono tabular-nums">
-                    {formatTimeHHMM12Ar(formPermissionEval.startTime24)} –{' '}
-                    {formatTimeHHMM12Ar(formPermissionEval.endTime24)}
-                  </span>
-                </span>
-                {formPermissionEval.isValidRange && (
-                  <span className="font-mono tabular-nums text-[11px]">
-                    المدة: {formatDurationMinutesAr(formPermissionEval.durationMinutes)}
-                  </span>
-                )}
-              </div>
-              <p className="text-[11px] opacity-90">{formPermissionEval.reasonAr}</p>
-            </div>
-
-            <div className="flex flex-wrap items-center justify-end gap-2 pt-2 border-t border-slate-100 dark:border-slate-800">
-              <button
-                type="button"
-                onClick={() => {
-                  setIsPermissionPanelOpen(false);
-                  setEditingPermissionId(null);
-                }}
-                className="min-h-[38px] px-4 py-1.5 rounded-xl border border-slate-200 dark:border-slate-700 text-xs font-semibold text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 cursor-pointer"
-              >
-                إلغاء
-              </button>
-              <button
-                type="submit"
-                disabled={!formPermissionEval.isValidRange}
-                className="min-h-[38px] px-5 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 text-white text-xs font-bold flex items-center gap-1.5 transition-colors cursor-pointer"
-              >
-                <Check className="w-3.5 h-3.5 shrink-0" />
-                <span>{editingPermissionId ? 'تحديث الاستئذان' : 'اعتماد وحفظ الاستئذان'}</span>
-              </button>
-            </div>
-
-            {/* Monthly Permissions Log */}
-            {monthlyPermissions.records.length > 0 && (
-              <div className="pt-4 border-t border-slate-200 dark:border-slate-800 space-y-2">
-                <h3 className="text-xs font-bold text-slate-700 dark:text-slate-300">
-                  سجل استئذانات الشهر الحالي ({monthlyPermissions.usedCount} من{' '}
-                  {monthlyPermissions.maxCount})
-                </h3>
-                <div className="divide-y divide-slate-100 dark:divide-slate-800 border border-slate-200 dark:border-slate-800 rounded-xl overflow-hidden">
-                  {monthlyPermissions.records.map((rec) => (
-                    <div
-                      key={rec.id}
-                      className="px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-2 text-xs bg-white dark:bg-slate-900"
-                    >
-                      <div className="flex flex-wrap items-center gap-x-2.5 gap-y-0.5">
-                        <span className="font-mono tabular-nums font-semibold text-slate-900 dark:text-white">
-                          {rec.dateFormatted}
-                        </span>
-                        <span className="text-slate-600 dark:text-slate-400">
-                          {getPermissionTypeLabelAr(rec.type)}
-                        </span>
-                        <span className="font-mono tabular-nums text-slate-700 dark:text-slate-300">
-                          {formatTimeHHMM12Ar(rec.startTime24)} – {formatTimeHHMM12Ar(rec.endTime24)}
-                        </span>
-                        {rec.isPresenceExempt && (
-                          <span className="text-emerald-700 dark:text-emerald-400 font-semibold">
-                            · معفي تواجد ✓
-                          </span>
-                        )}
-                      </div>
-                      <div className="flex items-center gap-1">
-                        <button
-                          type="button"
-                          onClick={() => handleEditPermissionRow(rec)}
-                          aria-label="تعديل الاستئذان"
-                          className="p-1.5 rounded-lg text-slate-400 hover:text-slate-900 dark:hover:text-white hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors cursor-pointer"
-                        >
-                          <Pencil className="w-3.5 h-3.5" />
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => handleDeletePermissionRow(rec)}
-                          aria-label="حذف الاستئذان"
-                          className="p-1.5 rounded-lg text-slate-400 hover:text-rose-600 dark:hover:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-950/30 transition-colors cursor-pointer"
-                        >
-                          <Trash2 className="w-3.5 h-3.5" />
-                        </button>
-                      </div>
-                    </div>
-                  ))}
+              <div className="min-w-0">
+                <div className="text-xs font-bold text-slate-900 dark:text-white truncate">
+                  استئذانات الشهر
+                </div>
+                <div className="text-[11px] font-mono tabular-nums text-slate-500 dark:text-slate-400 mt-0.5 truncate">
+                  {monthlyPermissions.usedCount} / {monthlyPermissions.maxCount} مرات · المتبقي{' '}
+                  {monthlyPermissions.remainingHours} س
                 </div>
               </div>
-            )}
-          </form>
+            </div>
+            <ChevronLeft className="w-4 h-4 text-slate-400 shrink-0" />
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setWorkspaceTab('alerts')}
+            className="p-4 sm:px-5 text-right flex items-center justify-between gap-3 hover:bg-slate-50/80 dark:hover:bg-slate-800/40 transition-colors cursor-pointer"
+          >
+            <div className="flex items-center gap-3 min-w-0">
+              <div className="w-9 h-9 rounded-xl bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-200 flex items-center justify-center shrink-0">
+                <Bell className="w-4 h-4" />
+              </div>
+              <div className="min-w-0">
+                <div className="text-xs font-bold text-slate-900 dark:text-white truncate">
+                  الصفارة والتنبيهات
+                </div>
+                <div className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5 truncate">
+                  صفارة التواجد والانصراف · الساعة الذكية
+                </div>
+              </div>
+            </div>
+            <ChevronLeft className="w-4 h-4 text-slate-400 shrink-0" />
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setWorkspaceTab('systems')}
+            className="p-4 sm:px-5 text-right flex items-center justify-between gap-3 hover:bg-slate-50/80 dark:hover:bg-slate-800/40 transition-colors cursor-pointer"
+          >
+            <div className="flex items-center gap-3 min-w-0">
+              <div className="w-9 h-9 rounded-xl bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-200 flex items-center justify-center shrink-0">
+                <Layers className="w-4 h-4" />
+              </div>
+              <div className="min-w-0">
+                <div className="text-xs font-bold text-slate-900 dark:text-white truncate">
+                  الأنظمة والالتزام والحاسبة
+                </div>
+                <div className="text-[11px] font-mono tabular-nums text-slate-500 dark:text-slate-400 mt-0.5 truncate">
+                  التزام الشهر {monthlyComplianceReport.complianceRatePct}% · مقارنة المرن والعادي
+                </div>
+              </div>
+            </div>
+            <ChevronLeft className="w-4 h-4 text-slate-400 shrink-0" />
+          </button>
         </section>
+      )}
+
+      {/* TAB 2: Monthly Teacher Permissions Counter, Log & Registration Form */}
+      {workspaceTab === 'permissions' && (
+        <div className="space-y-4">
+          <MonthlyPermissionsSummaryCard
+            monthKey={monthlyPermissions.monthKey}
+            usedCount={monthlyPermissions.usedCount}
+            remainingCount={monthlyPermissions.remainingCount}
+            maxCount={monthlyPermissions.maxCount}
+            usedHours={monthlyPermissions.usedHours}
+            remainingHours={monthlyPermissions.remainingHours}
+            maxHours={monthlyPermissions.maxHours}
+            subtitle={`الحد الشهري المعتمد للهيئة التعليمية (${STAGE_LABELS[selectedStage].full}) · 4 مرات / 12 ساعة`}
+            isFormOpen={isPermissionPanelOpen}
+            onToggleAddPermission={handleTogglePermissionPanel}
+            records={monthlyPermissions.records.map((rec) => ({
+              id: rec.id,
+              dateFormatted: rec.dateFormatted,
+              type: rec.type,
+              startTime24: rec.startTime24,
+              endTime24: rec.endTime24,
+              durationHours: rec.durationHours,
+              reason: rec.reason,
+              isPresenceExempt: rec.isPresenceExempt,
+              isToday: todayPermission?.id === rec.id,
+            }))}
+            onEditRecord={(id) => {
+              const found = monthlyPermissions.records.find((r) => r.id === id);
+              if (found) handleEditPermissionRow(found);
+            }}
+            onDeleteRecord={(id) => {
+              const found = monthlyPermissions.records.find((r) => r.id === id);
+              if (found) handleDeletePermissionRow(found);
+            }}
+          />
+
+          {/* Streamlined Work Permissions Registration Form */}
+          {isPermissionPanelOpen && (
+            <section
+              aria-label="إدارة الاستئذان الشهري للمعلمين"
+              className="rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 overflow-hidden"
+            >
+              <div className="px-4 py-3.5 sm:px-6 border-b border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/40 flex flex-wrap items-center justify-between gap-3">
+                <div>
+                  <h2 className="text-sm sm:text-base font-bold text-slate-900 dark:text-white">
+                    {editingPermissionId ? 'تعديل الاستئذان' : 'تسجيل الاستئذان الشهري للمعلمين'}
+                  </h2>
+                  <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5 font-mono tabular-nums">
+                    الرصيد المتبقي: {monthlyPermissions.remainingHours} ساعة من{' '}
+                    {monthlyPermissions.maxHours} · {monthlyPermissions.remainingCount} مرات من{' '}
+                    {monthlyPermissions.maxCount}
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setIsPermissionPanelOpen(false);
+                    setEditingPermissionId(null);
+                  }}
+                  aria-label="إغلاق لوحة الاستئذان"
+                  className="p-2 rounded-xl text-slate-500 hover:text-slate-900 dark:text-slate-400 dark:hover:text-white hover:bg-slate-200/70 dark:hover:bg-slate-800 transition-colors cursor-pointer"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+
+              <form onSubmit={handleSavePermission} className="p-4 sm:p-6 space-y-5">
+                {/* Permission Type + Quick Duration */}
+                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                  <div
+                    role="group"
+                    aria-label="نوع الاستئذان"
+                    className="inline-flex items-center p-0.5 rounded-xl bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 w-fit"
+                  >
+                    {(
+                      [
+                        { id: 'morning', label: 'بداية الدوام' },
+                        { id: 'midday', label: 'أثناء الدوام' },
+                        { id: 'evening', label: 'نهاية الدوام' },
+                      ] as const
+                    ).map((item) => (
+                      <button
+                        key={item.id}
+                        type="button"
+                        onClick={() => handleChangePermType(item.id)}
+                        className={`min-h-[36px] px-3 py-1 rounded-lg text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap ${
+                          permType === item.id
+                            ? 'bg-white dark:bg-slate-900 text-slate-900 dark:text-white shadow-xs'
+                            : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
+                        }`}
+                      >
+                        {item.label}
+                      </button>
+                    ))}
+                  </div>
+
+                  <div className="flex items-center gap-1.5">
+                    {([1, 2, 3] as WorkPermissionDurationHours[]).map((hrs) => (
+                      <button
+                        key={hrs}
+                        type="button"
+                        onClick={() => handleApplyPermQuickDuration(hrs)}
+                        className="min-h-[34px] px-3 py-1 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 hover:border-emerald-400 dark:hover:border-emerald-600 text-xs font-semibold text-slate-700 dark:text-slate-200 transition-colors cursor-pointer whitespace-nowrap"
+                      >
+                        {formatPermissionDurationAr(hrs)}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
+                {/* Time Inputs */}
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                  <div className="space-y-1.5">
+                    <label
+                      htmlFor="teacher-perm-start"
+                      className="text-xs font-semibold text-slate-700 dark:text-slate-300 block"
+                    >
+                      من الساعة
+                    </label>
+                    <input
+                      id="teacher-perm-start"
+                      type="time"
+                      value={permStart24}
+                      onChange={(e) => setPermStart24(e.target.value)}
+                      className="w-full min-h-[40px] px-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 text-sm font-mono tabular-nums font-semibold text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-emerald-500/30 focus:border-emerald-500"
+                    />
+                  </div>
+                  <div className="space-y-1.5">
+                    <label
+                      htmlFor="teacher-perm-end"
+                      className="text-xs font-semibold text-slate-700 dark:text-slate-300 block"
+                    >
+                      إلى الساعة
+                    </label>
+                    <input
+                      id="teacher-perm-end"
+                      type="time"
+                      value={permEnd24}
+                      onChange={(e) => setPermEnd24(e.target.value)}
+                      className="w-full min-h-[40px] px-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 text-sm font-mono tabular-nums font-semibold text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-emerald-500/30 focus:border-emerald-500"
+                    />
+                  </div>
+                </div>
+
+                {/* Reason */}
+                <div className="space-y-2">
+                  <label
+                    htmlFor="teacher-perm-reason"
+                    className="text-xs font-semibold text-slate-700 dark:text-slate-300 block"
+                  >
+                    سبب الاستئذان
+                  </label>
+                  <div className="flex flex-wrap items-center gap-2">
+                    {PERMISSION_REASON_PRESETS.map((preset) => (
+                      <button
+                        key={preset}
+                        type="button"
+                        onClick={() => setPermReason(preset)}
+                        className={`min-h-[34px] px-3 py-1 rounded-xl border text-xs font-medium transition-colors cursor-pointer ${
+                          permReason === preset
+                            ? 'border-emerald-500 bg-emerald-50/70 dark:bg-emerald-950/40 text-emerald-800 dark:text-emerald-300'
+                            : 'border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-600 dark:text-slate-300'
+                        }`}
+                      >
+                        {preset}
+                      </button>
+                    ))}
+                    <input
+                      id="teacher-perm-reason"
+                      type="text"
+                      value={permReason}
+                      onChange={(e) => setPermReason(e.target.value)}
+                      placeholder="أو اكتب السبب..."
+                      className="flex-1 min-w-[180px] min-h-[34px] px-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 text-xs text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-emerald-500/30 focus:border-emerald-500"
+                    />
+                  </div>
+                </div>
+
+                {/* Live Exemption Verification Strip */}
+                <div
+                  className={`p-3.5 rounded-xl border text-xs space-y-1 ${
+                    !formPermissionEval.isValidRange
+                      ? 'border-rose-200 dark:border-rose-900/60 bg-rose-50/70 dark:bg-rose-950/20 text-rose-800 dark:text-rose-300'
+                      : formPermissionEval.isExemptFromPresence
+                      ? 'border-emerald-200 dark:border-emerald-900/60 bg-emerald-50/70 dark:bg-emerald-950/20 text-emerald-900 dark:text-emerald-200'
+                      : 'border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950/50 text-slate-700 dark:text-slate-300'
+                  }`}
+                >
+                  <div className="flex flex-wrap items-center justify-between gap-2 font-semibold">
+                    <span>
+                      {formPermissionEval.statusLabelAr} ·{' '}
+                      <span className="font-mono tabular-nums">
+                        {formatTimeHHMM12Ar(formPermissionEval.startTime24)} –{' '}
+                        {formatTimeHHMM12Ar(formPermissionEval.endTime24)}
+                      </span>
+                    </span>
+                    {formPermissionEval.isValidRange && (
+                      <span className="font-mono tabular-nums text-[11px]">
+                        المدة: {formatDurationMinutesAr(formPermissionEval.durationMinutes)}
+                      </span>
+                    )}
+                  </div>
+                  <p className="text-[11px] opacity-90">{formPermissionEval.reasonAr}</p>
+                </div>
+
+                <div className="flex flex-wrap items-center justify-end gap-2 pt-2 border-t border-slate-100 dark:border-slate-800">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setIsPermissionPanelOpen(false);
+                      setEditingPermissionId(null);
+                    }}
+                    className="min-h-[38px] px-4 py-1.5 rounded-xl border border-slate-200 dark:border-slate-700 text-xs font-semibold text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 cursor-pointer"
+                  >
+                    إلغاء
+                  </button>
+                  <button
+                    type="submit"
+                    disabled={!formPermissionEval.isValidRange}
+                    className="min-h-[38px] px-5 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 text-white text-xs font-bold flex items-center gap-1.5 transition-colors cursor-pointer"
+                  >
+                    <Check className="w-3.5 h-3.5 shrink-0" />
+                    <span>{editingPermissionId ? 'تحديث الاستئذان' : 'اعتماد وحفظ الاستئذان'}</span>
+                  </button>
+                </div>
+              </form>
+            </section>
+          )}
+
+          {/* Quiet Quick Shortcut to Dedicated Permission Calculator Tab */}
+          <div className="flex flex-wrap items-center justify-between gap-3 px-4 py-3 rounded-2xl border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-900/70">
+            <div className="flex items-center gap-2.5 min-w-0">
+              <Calculator className="w-4 h-4 text-emerald-600 dark:text-emerald-400 shrink-0" />
+              <span className="text-xs font-semibold text-slate-700 dark:text-slate-300">
+                تريد التحقق من الإعفاء من بصمة التواجد ومقارنة المراحل قبل تسجيل الاستئذان؟
+              </span>
+            </div>
+            <button
+              type="button"
+              onClick={() => setWorkspaceTab('calculator')}
+              className="min-h-[36px] px-3.5 py-1.5 rounded-xl bg-slate-900 hover:bg-slate-800 dark:bg-white dark:hover:bg-slate-100 text-white dark:text-slate-900 text-xs font-bold transition-colors cursor-pointer whitespace-nowrap shrink-0"
+            >
+              فتح حاسبة الاستئذان
+            </button>
+          </div>
+        </div>
+      )}
+
+      {/* TAB 3: Dedicated Teacher Permission & Presence Calculator Workspace */}
+      {workspaceTab === 'calculator' && (
+        <div className="space-y-4">
+          <TeacherPermissionPresenceCalculator
+            stage={selectedStage}
+            stageWorkMode={activeStageWorkMode || 'flexible'}
+            recordedCheckIn24={punches.checkIn?.time24 || null}
+            onChangeStage={handleSelectStage}
+            onChangeStageWorkMode={handleSelectActiveStageWorkMode}
+            onApplyAsTodayPermission={({ type, startTime24, endTime24 }) => {
+              const ev = evaluateTeacherStagePermissionExemption({
+                stage: selectedStage,
+                stageWorkMode: activeStageWorkMode,
+                type,
+                startTime24,
+                endTime24,
+                arrivalTime24: punches.checkIn?.time24 || null,
+              });
+              if (!ev.isValidRange) return;
+              const res = saveTeacherStagePermission({
+                id: todayPermission?.id,
+                userId: activeUser.id,
+                userName: activeUser.name,
+                stage: selectedStage,
+                type,
+                startTime24: ev.startTime24,
+                endTime24: ev.endTime24,
+                durationMinutes: ev.durationMinutes,
+                reason: todayPermission?.reason || 'استئذان معتمد',
+                isPresenceExempt: ev.isExemptFromPresence,
+                presenceWindowRange24: ev.presenceWindowRange24,
+                presenceExemptionReason: ev.isExemptFromPresence ? ev.reasonAr : undefined,
+              });
+              resyncAutoExemptForToday(punches.checkIn?.time24 || null, res.record, selectedStage);
+              refreshTeacherData();
+              onDataMutated?.();
+              showToast(
+                ev.isExemptFromPresence
+                  ? `تم اعتماد استئذان اليوم (${formatTimeHHMM12Ar(
+                      ev.startTime24
+                    )} – ${formatTimeHHMM12Ar(ev.endTime24)}) · معفي من بصمة التواجد تلقائياً ✓`
+                  : `تم اعتماد استئذان اليوم (${formatTimeHHMM12Ar(
+                      ev.startTime24
+                    )} – ${formatTimeHHMM12Ar(ev.endTime24)}) · مطلوب بصمة التواجد (${
+                      ev.presenceWindowRange12Ar
+                    })`,
+                ev.isExemptFromPresence ? 'success' : 'warning'
+              );
+            }}
+          />
+        </div>
+      )}
+
+      {/* TAB 3: Alerts & Professional Siren Workspace */}
+      {workspaceTab === 'alerts' && (
+        <div className="space-y-4">
+          <AttendanceSirenCard
+            userId={activeUser.id}
+            presenceWindowStart24={effectivePresenceWindow.start24}
+            presenceWindowEnd24={effectivePresenceWindow.end24}
+            isPresenceRecordedToday={Boolean(
+              punches.presence && punches.presence.method !== 'auto_exempt'
+            )}
+            isPresenceExemptToday={effectivePresenceWindow.isExempt}
+            departureTime24={stageSchedule.departureTime24}
+            isCheckOutRecordedToday={Boolean(punches.checkOut)}
+            onNotify={(message, tone) => setToast({ type: tone, text: message })}
+          />
+
+          <SmartwatchAlertsCard
+            userId={activeUser.id}
+            contextLabel={`بصمة المعلمين · ${STAGE_LABELS[selectedStage].full}`}
+            checkInRecordedTime12={punches.checkIn?.time12Ar || null}
+            presenceWindowStart24={effectivePresenceWindow.start24}
+            presenceWindowEnd24={effectivePresenceWindow.end24}
+            isPresenceRecordedToday={Boolean(
+              punches.presence && punches.presence.method !== 'auto_exempt'
+            )}
+            isPresenceExemptToday={effectivePresenceWindow.isExempt}
+            departureTime24={stageSchedule.departureTime24}
+            isCheckOutRecordedToday={Boolean(punches.checkOut)}
+          />
+        </div>
+      )}
+
+      {/* TAB 4: Systems Comparison, Monthly Compliance & Permission Calculator */}
+      {workspaceTab === 'systems' && (
+        <div className="space-y-4">
+          {/* Compact Monthly Compliance Strip */}
+          <section
+            aria-label="ملخص الالتزام الشهري للمعلمين"
+            className="rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 overflow-hidden"
+          >
+            <div className="px-4 py-3 sm:px-6 border-b border-slate-200 dark:border-slate-800 flex flex-wrap items-center justify-between gap-3">
+              <div className="flex flex-wrap items-center gap-x-2.5 gap-y-0.5 min-w-0">
+                <h2 className="text-sm font-bold text-slate-900 dark:text-white">
+                  ملخص الالتزام والتغيب الجزئي الشهري
+                </h2>
+                <span
+                  className={`text-xs font-semibold ${
+                    monthlyComplianceReport.complianceLevel === 'alert'
+                      ? 'text-rose-600 dark:text-rose-400'
+                      : monthlyComplianceReport.complianceLevel === 'caution'
+                      ? 'text-amber-700 dark:text-amber-400'
+                      : 'text-emerald-700 dark:text-emerald-400'
+                  }`}
+                >
+                  · {monthlyComplianceReport.complianceLevelLabelAr}
+                </span>
+              </div>
+
+              <div className="flex flex-wrap items-center gap-2 shrink-0">
+                <div className="inline-flex items-center gap-0.5 p-0.5 rounded-xl bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700">
+                  <button
+                    type="button"
+                    onClick={() => setSelectedMonthKey((m) => shiftMonthKey(m, -1))}
+                    aria-label="الشهر السابق"
+                    className="min-h-[30px] w-7 rounded-lg hover:bg-white dark:hover:bg-slate-700 flex items-center justify-center text-slate-700 dark:text-slate-200 cursor-pointer"
+                  >
+                    <ChevronRight className="w-3.5 h-3.5" />
+                  </button>
+                  <span className="px-2 text-xs font-bold text-slate-900 dark:text-white whitespace-nowrap">
+                    {monthlyComplianceReport.monthLabelAr}
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => setSelectedMonthKey((m) => shiftMonthKey(m, 1))}
+                    aria-label="الشهر التالي"
+                    className="min-h-[30px] w-7 rounded-lg hover:bg-white dark:hover:bg-slate-700 flex items-center justify-center text-slate-700 dark:text-slate-200 cursor-pointer"
+                  >
+                    <ChevronLeft className="w-3.5 h-3.5" />
+                  </button>
+                </div>
+
+                <button
+                  type="button"
+                  onClick={() => setIsMonthlySheetOpen(true)}
+                  className="min-h-[34px] px-3 py-1 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 hover:bg-slate-100 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-900 dark:text-white text-xs font-semibold flex items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap shrink-0"
+                >
+                  <FileDown className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400 shrink-0" />
+                  <span>تصدير الكشف (PDF)</span>
+                </button>
+              </div>
+            </div>
+
+            <div className="grid grid-cols-2 lg:grid-cols-4 divide-y lg:divide-y-0 lg:divide-x lg:divide-x-reverse divide-slate-200 dark:divide-slate-800">
+              <div className="px-4 py-3 sm:px-6">
+                <div className="text-[11px] text-slate-500 dark:text-slate-400">
+                  أيام الدوام المسجّلة
+                </div>
+                <div className="text-lg font-bold font-mono tabular-nums text-slate-900 dark:text-white mt-0.5">
+                  {monthlyComplianceReport.totalLoggedDays} يوم{' '}
+                  <span className="text-xs font-semibold text-emerald-700 dark:text-emerald-400">
+                    ({monthlyComplianceReport.complianceRatePct}%)
+                  </span>
+                </div>
+              </div>
+
+              <div className="px-4 py-3 sm:px-6">
+                <div className="text-[11px] text-slate-500 dark:text-slate-400">التأخير الصباحي</div>
+                <div
+                  className={`text-lg font-bold font-mono tabular-nums mt-0.5 ${
+                    monthlyComplianceReport.totalMorningLateMinutes > 0
+                      ? 'text-rose-600 dark:text-rose-400'
+                      : 'text-slate-900 dark:text-white'
+                  }`}
+                >
+                  {monthlyComplianceReport.totalMorningLateMinutes} د
+                </div>
+              </div>
+
+              <div className="px-4 py-3 sm:px-6">
+                <div className="text-[11px] text-slate-500 dark:text-slate-400">الانصراف المبكر</div>
+                <div
+                  className={`text-lg font-bold font-mono tabular-nums mt-0.5 ${
+                    monthlyComplianceReport.totalEarlyDepartureMinutes > 0
+                      ? 'text-rose-600 dark:text-rose-400'
+                      : 'text-slate-900 dark:text-white'
+                  }`}
+                >
+                  {monthlyComplianceReport.totalEarlyDepartureMinutes} د
+                </div>
+              </div>
+
+              <div className="px-4 py-3 sm:px-6">
+                <div className="text-[11px] text-slate-500 dark:text-slate-400">
+                  التغيب الجزئي · الاستئذانات
+                </div>
+                <div className="text-lg font-bold font-mono tabular-nums text-slate-900 dark:text-white mt-0.5">
+                  {formatMinutesAsHoursMinsAr(monthlyComplianceReport.totalPartialAbsenceMinutes)}{' '}
+                  <span className="text-xs font-medium text-slate-500 dark:text-slate-400">
+                    · {monthlyComplianceReport.totalPermissionCount} (
+                    {monthlyComplianceReport.totalPermissionHours} س)
+                  </span>
+                </div>
+              </div>
+            </div>
+          </section>
+
+          {/* Stage Systems Comparison (Regular vs Flexible) & Ramadan Schedule */}
+          <section
+            aria-label="مقارنة الدوام العادي والمرن وجدول رمضان للمرحلة"
+            className="rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 overflow-hidden"
+          >
+            {isKindergartenStage && (
+              <>
+                <KindergartenStageSystemsComparison
+                  activeMode={kindergartenWorkMode}
+                  onSelectMode={handleSelectKindergartenWorkMode}
+                />
+                <KindergartenStageRamadanReferenceTable />
+              </>
+            )}
+            {isPrimaryStage && (
+              <>
+                <PrimaryStageSystemsComparison
+                  activeMode={primaryWorkMode}
+                  onSelectMode={handleSelectPrimaryWorkMode}
+                />
+                <PrimaryStageRamadanReferenceTable />
+              </>
+            )}
+            {isMiddleStage && (
+              <>
+                <MiddleStageSystemsComparison
+                  activeMode={middleWorkMode}
+                  onSelectMode={handleSelectMiddleWorkMode}
+                />
+                <MiddleStageRamadanReferenceTable />
+              </>
+            )}
+            {isHighStage && (
+              <>
+                <HighStageSystemsComparison
+                  activeMode={highWorkMode}
+                  onSelectMode={handleSelectHighWorkMode}
+                />
+                <HighStageRamadanReferenceTable />
+              </>
+            )}
+          </section>
+        </div>
       )}
 
       {/* Unified Teacher Official Reference Modal (4 Clean Tabs) */}
@@ -3845,49 +3892,57 @@ export const TeacherAttendanceSystemView: React.FC<TeacherAttendanceSystemViewPr
 
       {/* Fullscreen Official Circular Zoom Viewer (Flexible Work Hours) */}
       {isCircularViewerOpen && (
-        <ProfessionalImageViewer
-          imageUrl={STAGE_FLEXIBLE_CIRCULAR_IMAGE_URL}
-          title="تعميم الدوام المرن للمعلمين — جميع المراحل التعليمية الأربع"
-          issuer="العاصمة (رياض الأطفال · الابتدائي · المتوسط · الثانوي)"
-          isStandaloneModal={true}
-          onClose={() => setIsCircularViewerOpen(false)}
-        />
+        <Suspense fallback={null}>
+          <ProfessionalImageViewer
+            imageUrl={STAGE_FLEXIBLE_CIRCULAR_IMAGE_URL}
+            title="تعميم الدوام المرن للمعلمين — جميع المراحل التعليمية الأربع"
+            issuer="العاصمة (رياض الأطفال · الابتدائي · المتوسط · الثانوي)"
+            isStandaloneModal={true}
+            onClose={() => setIsCircularViewerOpen(false)}
+          />
+        </Suspense>
       )}
 
       {/* Fullscreen Official Circular Zoom Viewer (Schools Actual Working Days) */}
       {isSchoolActualDaysViewerOpen && (
-        <ProfessionalImageViewer
-          imageUrl={EXCELLENT_WORK_REFERENCE_IMAGE_URL}
-          title="عدد الأيام الفعلية للأعمال الممتازة للمدارس (128 · 131 · 141 · 144)"
-          decreeNumber="مرجع الأيام الفعلية للمدارس"
-          issuer="العاصمة (رياض الأطفال · الابتدائي والمتوسط · الثانوي · الموجهون الفنيون)"
-          isStandaloneModal={true}
-          onClose={() => setIsSchoolActualDaysViewerOpen(false)}
-        />
+        <Suspense fallback={null}>
+          <ProfessionalImageViewer
+            imageUrl={EXCELLENT_WORK_REFERENCE_IMAGE_URL}
+            title="عدد الأيام الفعلية للأعمال الممتازة للمدارس (128 · 131 · 141 · 144)"
+            decreeNumber="مرجع الأيام الفعلية للمدارس"
+            issuer="العاصمة (رياض الأطفال · الابتدائي والمتوسط · الثانوي · الموجهون الفنيون)"
+            isStandaloneModal={true}
+            onClose={() => setIsSchoolActualDaysViewerOpen(false)}
+          />
+        </Suspense>
       )}
 
       {/* Fullscreen Official System Document Zoom Viewer (Middle Stage 3096 & 3435) */}
       {activeMiddleDocViewer && (
-        <ProfessionalImageViewer
-          imageUrl={MIDDLE_STAGE_WORK_SYSTEMS[activeMiddleDocViewer].screenshotUrl}
-          title={`${MIDDLE_STAGE_WORK_SYSTEMS[activeMiddleDocViewer].systemNameAr} (نظام ${MIDDLE_STAGE_WORK_SYSTEMS[activeMiddleDocViewer].systemCode})`}
-          decreeNumber={`نظام دوام ${MIDDLE_STAGE_WORK_SYSTEMS[activeMiddleDocViewer].systemCode} · ساري من ${MIDDLE_STAGE_WORK_SYSTEMS[activeMiddleDocViewer].effectiveFromAr}`}
-          issuer="النظم المتكاملة · العاصمة (المرحلة المتوسطة)"
-          isStandaloneModal={true}
-          onClose={() => setActiveMiddleDocViewer(null)}
-        />
+        <Suspense fallback={null}>
+          <ProfessionalImageViewer
+            imageUrl={MIDDLE_STAGE_WORK_SYSTEMS[activeMiddleDocViewer].screenshotUrl}
+            title={`${MIDDLE_STAGE_WORK_SYSTEMS[activeMiddleDocViewer].systemNameAr} (نظام ${MIDDLE_STAGE_WORK_SYSTEMS[activeMiddleDocViewer].systemCode})`}
+            decreeNumber={`نظام دوام ${MIDDLE_STAGE_WORK_SYSTEMS[activeMiddleDocViewer].systemCode} · ساري من ${MIDDLE_STAGE_WORK_SYSTEMS[activeMiddleDocViewer].effectiveFromAr}`}
+            issuer="النظم المتكاملة · العاصمة (المرحلة المتوسطة)"
+            isStandaloneModal={true}
+            onClose={() => setActiveMiddleDocViewer(null)}
+          />
+        </Suspense>
       )}
 
       {/* Official Monthly Attendance Sheet Preview & PDF/CSV Export Modal */}
       {isMonthlySheetOpen && (
-        <TeacherMonthlySheetModal
-          activeUser={activeUser}
-          stage={selectedStage}
-          monthKey={selectedMonthKey}
-          onChangeMonthKey={setSelectedMonthKey}
-          report={monthlyComplianceReport}
-          onClose={() => setIsMonthlySheetOpen(false)}
-        />
+        <Suspense fallback={null}>
+          <TeacherMonthlySheetModal
+            activeUser={activeUser}
+            stage={selectedStage}
+            monthKey={selectedMonthKey}
+            onChangeMonthKey={setSelectedMonthKey}
+            report={monthlyComplianceReport}
+            onClose={() => setIsMonthlySheetOpen(false)}
+          />
+        </Suspense>
       )}
 
       {/* Actual Working Days Attendance Sheet Reader Modal */}
@@ -3923,10 +3978,18 @@ export const TeacherAttendanceSystemView: React.FC<TeacherAttendanceSystemViewPr
               </button>
             </div>
             <div className="p-4 sm:p-5 overflow-y-auto">
-              <AttendanceSheetActualDaysReader
-                activeUser={activeUser}
-                selectedStage={selectedStage}
-              />
+              <Suspense
+                fallback={
+                  <div className="py-10 flex items-center justify-center">
+                    <div className="w-6 h-6 rounded-full border-2 border-slate-200 dark:border-slate-700 border-t-emerald-600 animate-spin" />
+                  </div>
+                }
+              >
+                <AttendanceSheetActualDaysReader
+                  activeUser={activeUser}
+                  selectedStage={selectedStage}
+                />
+              </Suspense>
             </div>
           </div>
         </div>

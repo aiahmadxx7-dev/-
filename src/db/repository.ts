@@ -13,6 +13,10 @@ import {
   aiChatSessions,
   aiSupportTickets,
   backupSnapshots,
+  circulars,
+  schools,
+  appNotifications,
+  personalDocuments,
 } from './schema.ts';
 import type {
   UserProfile,
@@ -22,6 +26,12 @@ import type {
   TeacherTask,
   Achievement,
   AchievementCategory,
+  Circular,
+  CircularCategory,
+  SchoolItem,
+  SchoolStageType,
+  AppNotification,
+  NotificationType,
   SubTask,
   WorkPunchType,
   TaskCategory,
@@ -33,6 +43,8 @@ import type {
   SupportTicket,
   IssueCategory,
   TicketFollowUp,
+  PersonalDocument,
+  PersonalDocumentCategory,
   AppDepartmentStat,
   AppUserStatsSummary,
   AppUserRecentEntry,
@@ -63,6 +75,43 @@ import {
 
 export { cleanExactFullName };
 
+// =========================================================================
+// Secure Server-Side PIN Hashing (scrypt + constant-time verification)
+// =========================================================================
+
+export function hashPinSecret(rawPin: string): string {
+  const clean = String(rawPin || '1234').trim();
+  if (clean.startsWith('scrypt$')) return clean;
+  const salt = crypto.randomBytes(16).toString('hex');
+  const derived = crypto.scryptSync(clean, salt, 32).toString('hex');
+  return `scrypt$${salt}$${derived}`;
+}
+
+export function verifyPinSecret(candidatePin: string, storedPin: string | null | undefined): boolean {
+  const cleanCandidate = String(candidatePin || '').trim();
+  const cleanStored = String(storedPin || '').trim();
+  if (!cleanCandidate || !cleanStored) return false;
+
+  if (cleanStored.startsWith('scrypt$')) {
+    const parts = cleanStored.split('$');
+    if (parts.length !== 3) return false;
+    const [, salt, expectedHex] = parts;
+    try {
+      const derivedBuf = crypto.scryptSync(cleanCandidate, salt, 32);
+      const expectedBuf = Buffer.from(expectedHex, 'hex');
+      if (derivedBuf.length !== expectedBuf.length) return false;
+      return crypto.timingSafeEqual(derivedBuf, expectedBuf);
+    } catch {
+      return false;
+    }
+  }
+
+  // Backward-compatible constant-time comparison for legacy pre-migration plaintext PINs
+  const a = crypto.createHash('sha256').update(cleanCandidate).digest();
+  const b = crypto.createHash('sha256').update(cleanStored).digest();
+  return crypto.timingSafeEqual(a, b);
+}
+
 export function isPermanentRootAdmin(input: {
   id?: string;
   appUserId?: string;
@@ -77,6 +126,7 @@ const FULL_ADMIN_PERMISSIONS: UserPermissions = {
   canManageUsers: true,
   canManageCirculars: true,
   canManageSchools: true,
+  canAccessSchoolsDb: true,
   canExportBackup: true,
   canApproveTasks: true,
 };
@@ -85,6 +135,7 @@ const EMPTY_PERMISSIONS: UserPermissions = {
   canManageUsers: false,
   canManageCirculars: false,
   canManageSchools: false,
+  canAccessSchoolsDb: false,
   canExportBackup: false,
   canApproveTasks: false,
 };
@@ -124,11 +175,12 @@ function mapRowToUserProfile(row: typeof users.$inferSelect): UserProfile {
     ? 'admin'
     : 'employee';
 
-  const permissions = isRoot
-    ? FULL_ADMIN_PERMISSIONS
-    : isAuthorized
-    ? parsePermissions(row.permissionsJson, EMPTY_PERMISSIONS)
-    : EMPTY_PERMISSIONS;
+  const permissions =
+    isRoot || role === 'admin'
+      ? FULL_ADMIN_PERMISSIONS
+      : isAuthorized
+      ? parsePermissions(row.permissionsJson, EMPTY_PERMISSIONS)
+      : EMPTY_PERMISSIONS;
 
   const normRowCivil = normalizeKuwaitCivilId(row.civilId);
   const mappedCivilId = isRoot
@@ -152,7 +204,8 @@ function mapRowToUserProfile(row: typeof users.$inferSelect): UserProfile {
     zone: row.zone || undefined,
     civilId: mappedCivilId,
     employeeNumber: mappedEmployeeNumber,
-    pin: row.pin || '1234',
+    // Never expose stored PIN hashes or plaintext PINs in API user payloads
+    pin: '',
     avatarColor: row.avatarColor || 'bg-emerald-600',
     email: row.email,
     phone: row.phone,
@@ -322,6 +375,15 @@ function mapRowToSupportTicket(row: typeof aiSupportTickets.$inferSelect): Suppo
     aiRespondedAt: row.aiRespondedAt,
     createdAt: row.ticketCreatedAt,
     followUps: parseTicketFollowUps(row.followUpsJson),
+    satisfactionRating:
+      typeof row.satisfactionRating === 'number' && row.satisfactionRating >= 1 && row.satisfactionRating <= 5
+        ? row.satisfactionRating
+        : undefined,
+    satisfactionHelpful:
+      row.satisfactionHelpful === 'helpful' || row.satisfactionHelpful === 'needs_followup'
+        ? row.satisfactionHelpful
+        : undefined,
+    ratedAt: row.ratedAt || undefined,
   };
 }
 
@@ -750,11 +812,12 @@ export async function upsertDbUser(
       ? 'admin'
       : 'employee';
 
-    const finalPermissions = isRoot
-      ? FULL_ADMIN_PERMISSIONS
-      : isAuthorized
-      ? profile.permissions || EMPTY_PERMISSIONS
-      : EMPTY_PERMISSIONS;
+    const finalPermissions =
+      isRoot || finalRole === 'admin'
+        ? FULL_ADMIN_PERMISSIONS
+        : isAuthorized
+        ? { ...EMPTY_PERMISSIONS, ...(profile.permissions || {}) }
+        : EMPTY_PERMISSIONS;
 
     const normalizedNameKey = normalizeArabicIdentityName(cleanName);
     const trinomialNameKey = getTrinomialNameKey(cleanName);
@@ -783,7 +846,12 @@ export async function upsertDbUser(
       zone: profile.zone || null,
       email: resolvedEmail,
       phone: (profile.phone || '+965 9988 1234').trim(),
-      pin: (profile.pin || '1234').trim(),
+      pin:
+        profile.pin && profile.pin.trim()
+          ? hashPinSecret(profile.pin.trim())
+          : currentRecord?.pin
+          ? currentRecord.pin
+          : hashPinSecret('1234'),
       avatarColor: profile.avatarColor || 'bg-emerald-600',
       joinDate: profile.joinDate || new Date().toISOString().split('T')[0],
       gender: profile.gender || null,
@@ -854,7 +922,7 @@ export async function updateSelfDbUserWithPin(
   }
 
   const dbRow = existing[0];
-  if ((dbRow.pin || '1234').trim() !== (currentPin || '').trim()) {
+  if (!verifyPinSecret(currentPin || '', dbRow.pin)) {
     return { statusCode: 403, error: 'الرمز السري الحالي غير مطابق لتوثيق التعديل السحابي.' };
   }
 
@@ -933,7 +1001,7 @@ export async function linkOrFindGoogleUser(params: {
           email,
         };
       }
-      if (linkPin !== undefined && (byCivil.pin || '1234') !== linkPin.trim()) {
+      if (linkPin !== undefined && !verifyPinSecret(linkPin.trim(), byCivil.pin)) {
         return {
           linked: false,
           error: 'رمز المرور السري (PIN) غير مطابق لهذا الرقم المدني.',
@@ -1404,6 +1472,21 @@ export async function getAllDbAiSupportTickets(appUserId?: string): Promise<Supp
   }
 }
 
+export async function getDbAiSupportTicketById(ticketId: string): Promise<SupportTicket | null> {
+  try {
+    const rows = await db
+      .select()
+      .from(aiSupportTickets)
+      .where(eq(aiSupportTickets.ticketId, ticketId))
+      .limit(1);
+    if (!rows.length) return null;
+    return mapRowToSupportTicket(rows[0]);
+  } catch (error) {
+    console.error('Database getDbAiSupportTicketById failed:', error);
+    throw new Error('تعذر قراءة تفاصيل الاقتراح أو الاستفسار حالياً.', { cause: error });
+  }
+}
+
 export async function upsertDbAiSupportTicket(
   ticket: SupportTicket,
   userUid?: string
@@ -1431,6 +1514,30 @@ export async function upsertDbAiSupportTicket(
       aiRespondedAt: ticket.aiRespondedAt || nowIso,
       ticketCreatedAt: ticket.createdAt || nowIso,
       followUpsJson: JSON.stringify(Array.isArray(ticket.followUps) ? ticket.followUps : []),
+      satisfactionRating:
+        typeof ticket.satisfactionRating === 'number' ? ticket.satisfactionRating : null,
+      satisfactionHelpful: ticket.satisfactionHelpful || null,
+      ratedAt: ticket.ratedAt || null,
+    };
+
+    const updateFields = {
+      title: valuesToSave.title,
+      category: valuesToSave.category,
+      priority: valuesToSave.priority,
+      description: valuesToSave.description,
+      status: valuesToSave.status,
+      aiResponse: valuesToSave.aiResponse,
+      aiDiagnostic: valuesToSave.aiDiagnostic,
+      aiLegalReference: valuesToSave.aiLegalReference,
+      aiRespondedAt: valuesToSave.aiRespondedAt,
+      followUpsJson: valuesToSave.followUpsJson,
+      ...(typeof ticket.satisfactionRating === 'number'
+        ? { satisfactionRating: ticket.satisfactionRating }
+        : {}),
+      ...(ticket.satisfactionHelpful
+        ? { satisfactionHelpful: ticket.satisfactionHelpful }
+        : {}),
+      ...(ticket.ratedAt ? { ratedAt: ticket.ratedAt } : {}),
     };
 
     const upserted = await db
@@ -1438,7 +1545,7 @@ export async function upsertDbAiSupportTicket(
       .values(valuesToSave)
       .onConflictDoUpdate({
         target: aiSupportTickets.ticketId,
-        set: valuesToSave,
+        set: updateFields,
       })
       .returning();
 
@@ -1852,12 +1959,13 @@ function isSmtpServiceConfigured(): boolean {
   );
 }
 
+const EPHEMERAL_RECOVERY_SECRET = crypto.randomBytes(32).toString('hex');
+
 function getRecoveryTicketSecret(): string {
   return (
     process.env.RECOVERY_TOKEN_SECRET?.trim() ||
-    process.env.SQL_PASSWORD?.trim() ||
-    process.env.GEMINI_API_KEY?.trim() ||
-    'moe-injaz-recovery-hmac-v1'
+    process.env.SESSION_SECRET?.trim() ||
+    EPHEMERAL_RECOVERY_SECRET
   );
 }
 
@@ -1945,16 +2053,7 @@ export async function checkCivilIdRecoveryEligibility(params: {
       };
     }
 
-    let existingRows = await db.select().from(users).where(eq(users.civilId, cleanCivil));
-
-    if (
-      existingRows.length === 0 &&
-      params.localUserHint &&
-      (params.localUserHint.civilId || '').replace(/\D/g, '') === cleanCivil
-    ) {
-      await upsertDbUser(params.localUserHint);
-      existingRows = await db.select().from(users).where(eq(users.civilId, cleanCivil));
-    }
+    const existingRows = await db.select().from(users).where(eq(users.civilId, cleanCivil));
 
     if (existingRows.length === 0) {
       return {
@@ -2063,17 +2162,7 @@ export async function createPinResetOtpChallenge(params: {
     const hasValidEmailInput = isValidEmailFormat(cleanEmailInput);
     const hasValidPhoneInput = cleanPhoneInput.replace(/\D/g, '').length >= 8;
 
-    let existingRows = await db.select().from(users).where(eq(users.civilId, cleanCivil));
-
-    // If user was created locally on device prior to Cloud SQL sync, persist them safely first
-    if (
-      existingRows.length === 0 &&
-      params.localUserHint &&
-      (params.localUserHint.civilId || '').replace(/\D/g, '') === cleanCivil
-    ) {
-      await upsertDbUser(params.localUserHint);
-      existingRows = await db.select().from(users).where(eq(users.civilId, cleanCivil));
-    }
+    const existingRows = await db.select().from(users).where(eq(users.civilId, cleanCivil));
 
     if (existingRows.length === 0) {
       return {
@@ -2084,50 +2173,33 @@ export async function createPinResetOtpChallenge(params: {
     }
 
     const userRow = existingRows[0];
-    const hasValidRecoveryTicket = verifyRecoveryTicketToken(
-      recoveryTicketToken,
-      userRow.civilId,
-      userRow.appUserId
-    );
-
-    if (channel === 'email' && !hasValidEmailInput && !hasValidPhoneInput && !hasValidRecoveryTicket) {
-      return {
-        ok: false,
-        statusCode: 400,
-        error: 'يرجى التحقق من الرقم المدني والبريد الإلكتروني المسجل قبل إرسال رمز التحقق.',
-      };
-    }
-
-    if (
-      (channel === 'whatsapp' || channel === 'phone') &&
-      !hasValidPhoneInput &&
-      !hasValidEmailInput &&
-      !hasValidRecoveryTicket
-    ) {
-      return {
-        ok: false,
-        statusCode: 400,
-        error: 'يرجى إدخال رقم هاتف الواتساب المسجل بالحساب (8 أرقام كويتية على الأقل) للتحقق من الهوية.',
-      };
-    }
-
-    // Enforce identity authorization: either valid recovery ticket from Civil ID lookup, or dual field matching
-    if (channel === 'email') {
-      if (hasValidEmailInput) {
-        if (!doEmailsMatch(userRow.email, cleanEmailInput)) {
-          return {
-            ok: false,
-            statusCode: 403,
-            error:
-              'البريد الإلكتروني المدخل غير مطابق للبريد الإلكتروني المسجل لهذا الرقم المدني في قاعدة البيانات.',
-          };
-        }
-      } else if (!hasValidRecoveryTicket && (!hasValidPhoneInput || !doPhonesMatch(userRow.phone, cleanPhoneInput))) {
+    // Validate optional recovery ticket if present, while ALWAYS requiring explicit email/phone match
+    if (recoveryTicketToken) {
+      const ticketOk = verifyRecoveryTicketToken(
+        recoveryTicketToken,
+        userRow.civilId,
+        userRow.appUserId
+      );
+      if (!ticketOk) {
         return {
           ok: false,
           statusCode: 403,
-          error:
-            'تعذر مطابقة البريد الإلكتروني المسجل لهذا الرقم المدني. يرجى إعادة فحص الرقم المدني والمحاولة.',
+          error: 'انتهت صلاحية تذكرة الاستعادة. يرجى إعادة التحقق من الرقم المدني والمحاولة.',
+        };
+      }
+    }
+
+    const emailMatched = hasValidEmailInput && doEmailsMatch(userRow.email, cleanEmailInput);
+    const phoneMatched = hasValidPhoneInput && doPhonesMatch(userRow.phone, cleanPhoneInput);
+
+    if (channel === 'email') {
+      if (!emailMatched && !phoneMatched) {
+        return {
+          ok: false,
+          statusCode: 403,
+          error: hasValidEmailInput
+            ? 'البريد الإلكتروني المدخل غير مطابق للبريد الإلكتروني المسجل لهذا الرقم المدني في قاعدة البيانات.'
+            : 'يرجى إدخال البريد الإلكتروني المسجل بالحساب للتحقق من الهوية قبل إرسال رمز التحقق.',
         };
       }
 
@@ -2141,21 +2213,13 @@ export async function createPinResetOtpChallenge(params: {
         };
       }
     } else {
-      if (hasValidPhoneInput) {
-        if (!doPhonesMatch(userRow.phone, cleanPhoneInput)) {
-          return {
-            ok: false,
-            statusCode: 403,
-            error:
-              'رقم هاتف الواتساب المدخل غير مطابق للرقم المسجل لهذا الرقم المدني في الملف الوظيفي. يرجى إدخال الرقم المعتمد بالحساب.',
-          };
-        }
-      } else if (!hasValidRecoveryTicket && (!hasValidEmailInput || !doEmailsMatch(userRow.email, cleanEmailInput))) {
+      if (!phoneMatched && !emailMatched) {
         return {
           ok: false,
           statusCode: 403,
-          error:
-            'يرجى إدخال رقم هاتف الواتساب المطابق للرقم المسجل بالحساب للتحقق من الهوية.',
+          error: hasValidPhoneInput
+            ? 'رقم هاتف الواتساب المدخل غير مطابق للرقم المسجل لهذا الرقم المدني في الملف الوظيفي. يرجى إدخال الرقم المعتمد بالحساب.'
+            : 'يرجى إدخال رقم هاتف الواتساب المسجل بالحساب (8 أرقام كويتية على الأقل) للتحقق من الهوية.',
         };
       }
     }
@@ -2171,7 +2235,6 @@ export async function createPinResetOtpChallenge(params: {
     let sentAutomatically = false;
     let deliveryMode: 'smtp_email' | 'email_preview' | 'cloud_api' | 'webhook' | 'direct_link' =
       'email_preview';
-    let whatsappUrl: string | undefined;
 
     if (channel === 'email') {
       const emailDispatch = await dispatchEmailOtpViaSmtp({
@@ -2192,7 +2255,19 @@ export async function createPinResetOtpChallenge(params: {
       });
       sentAutomatically = waDispatch.sentAutomatically;
       deliveryMode = waDispatch.deliveryMode;
-      whatsappUrl = waDispatch.whatsappUrl;
+    }
+
+    // Security safeguard: NEVER persist an OTP or expose the secret code in the HTTP response
+    // if no authenticated server-side delivery gateway (SMTP / WhatsApp Cloud API / Webhook) succeeded.
+    if (!sentAutomatically) {
+      return {
+        ok: false,
+        statusCode: 503,
+        error:
+          channel === 'email'
+            ? 'خدمة إرسال رموز التحقق عبر البريد الإلكتروني (SMTP) غير مفعّلة حالياً على الخادم. يرجى تسجيل الدخول بحساب جوجل أو التواصل مع مدير النظام لإعادة تعيين الرقم السري بأمان.'
+            : 'بوابة إرسال رموز التحقق الآلية عبر واتساب/SMS غير مفعّلة حالياً على الخادم. يرجى تسجيل الدخول بحساب جوجل أو التواصل مع مدير النظام لإعادة تعيين الرقم السري بأمان.',
+      };
     }
 
     await db.insert(pinResetOtps).values({
@@ -2214,10 +2289,8 @@ export async function createPinResetOtpChallenge(params: {
     return {
       ok: true,
       challengeId,
-      sentAutomatically,
+      sentAutomatically: true,
       deliveryMode,
-      whatsappUrl,
-      directVerifyCode: sentAutomatically ? undefined : otpCode,
       maskedPhone: maskPhoneForDisplay(userRow.phone),
       maskedEmail: maskEmailForDisplay(userRow.email),
       expiresInSeconds,
@@ -2428,10 +2501,19 @@ export async function completePinResetWithToken(params: {
     }
 
     const challenge = rows[0];
+    const storedTokenBuf = challenge.verifiedResetToken
+      ? Buffer.from(challenge.verifiedResetToken, 'utf8')
+      : null;
+    const candidateTokenBuf = Buffer.from(cleanResetToken, 'utf8');
+    const resetTokenMatches = Boolean(
+      storedTokenBuf &&
+        storedTokenBuf.length === candidateTokenBuf.length &&
+        crypto.timingSafeEqual(storedTokenBuf, candidateTokenBuf)
+    );
     if (
       challenge.isConsumed ||
-      !challenge.verifiedResetToken ||
-      challenge.verifiedResetToken !== cleanResetToken
+      challenge.purpose !== 'forgot_pin' ||
+      !resetTokenMatches
     ) {
       return {
         ok: false,
@@ -2463,7 +2545,7 @@ export async function completePinResetWithToken(params: {
     const updatedUserRows = await db
       .update(users)
       .set({
-        pin: cleanNewPin,
+        pin: hashPinSecret(cleanNewPin),
         updatedAt: new Date(),
       })
       .where(eq(users.appUserId, challenge.appUserId))
@@ -2535,6 +2617,59 @@ export async function recordDbUserActivity(params: {
     const targetAppUserId = String(params.appUserId || '').trim();
     const targetCivil = normalizeKuwaitCivilId(params.civilId || '');
     const targetUid = String(params.firebaseUid || '').trim();
+    const cleanSection = params.section ? String(params.section).trim().slice(0, 48) : undefined;
+    const cleanMethod = params.loginMethod
+      ? String(params.loginMethod).trim().slice(0, 40)
+      : undefined;
+    const cleanDevice = params.deviceSummary
+      ? String(params.deviceSummary).trim().slice(0, 120)
+      : undefined;
+    const cleanDetails = params.details ? String(params.details).trim().slice(0, 220) : undefined;
+    const now = new Date();
+
+    // Support tracking public/guest viewers (المشاهدين غير المسجلين) cleanly in user_activity_logs
+    const isPublicVisitorId = /^(?:visitor|viewer)_[a-zA-Z0-9_-]{6,48}$/.test(targetAppUserId);
+    if (!targetUid && !targetCivil && isPublicVisitorId) {
+      const viewerEventType: AppActivityEventType =
+        params.eventType === 'viewer_section' ? 'viewer_section' : 'viewer_visit';
+
+      const latestViewerEvents = await db
+        .select()
+        .from(userActivityLogs)
+        .where(eq(userActivityLogs.appUserId, targetAppUserId))
+        .orderBy(desc(userActivityLogs.occurredAt))
+        .limit(1);
+
+      const lastViewerEv = latestViewerEvents[0];
+      const msSinceLastViewer = lastViewerEv
+        ? now.getTime() - new Date(lastViewerEv.occurredAt).getTime()
+        : Number.POSITIVE_INFINITY;
+
+      const isDuplicateViewerBurst =
+        lastViewerEv &&
+        lastViewerEv.section === (cleanSection || 'home') &&
+        msSinceLastViewer < 20_000;
+
+      if (isDuplicateViewerBurst) {
+        return { ok: true, recorded: false };
+      }
+
+      const eventId = `vis_${Date.now()}_${crypto.randomBytes(4).toString('hex')}`;
+      await db.insert(userActivityLogs).values({
+        eventId,
+        appUserId: targetAppUserId,
+        userName: 'مشاهد / زائر',
+        civilId: null,
+        eventType: viewerEventType,
+        section: cleanSection || 'home',
+        loginMethod: 'public_viewer',
+        deviceSummary: cleanDevice || null,
+        details: cleanDetails || 'مشاهدة وتصفح التطبيق',
+        occurredAt: now,
+      });
+
+      return { ok: true, recorded: true };
+    }
 
     if (targetUid) {
       const byUid = await db.select().from(users).where(eq(users.uid, targetUid));
@@ -2553,25 +2688,17 @@ export async function recordDbUserActivity(params: {
       return { ok: false, error: 'تعذر العثور على سجل المستخدم لتوثيق النشاط.' };
     }
 
-    const now = new Date();
     const allowedEvents: AppActivityEventType[] = [
       'login',
       'section_visit',
       'session_restore',
       'register',
+      'viewer_visit',
+      'viewer_section',
     ];
     const eventType: AppActivityEventType = allowedEvents.includes(params.eventType)
       ? params.eventType
       : 'section_visit';
-
-    const cleanSection = params.section ? String(params.section).trim().slice(0, 48) : undefined;
-    const cleanMethod = params.loginMethod
-      ? String(params.loginMethod).trim().slice(0, 40)
-      : undefined;
-    const cleanDevice = params.deviceSummary
-      ? String(params.deviceSummary).trim().slice(0, 120)
-      : undefined;
-    const cleanDetails = params.details ? String(params.details).trim().slice(0, 220) : undefined;
 
     const latestUserEvents = await db
       .select()
@@ -2687,11 +2814,7 @@ function computeStatsFromDbRows(
   rows: (typeof users.$inferSelect)[],
   activityRows: (typeof userActivityLogs.$inferSelect)[] = [],
   legacyActivityHints?: Map<string, { lastIso?: string; itemsCount: number }>
-): {
-  stats: AppUserStatsSummary;
-  recentUsers: AppUserRecentEntry[];
-  recentActivities: AppActivityEventEntry[];
-} {
+): AppUserAdminAnalytics {
   const mapped = rows.map((row) => ({
     row,
     profile: mapRowToUserProfile(row),
@@ -2852,6 +2975,160 @@ function computeStatsFromDbRows(
     occurredAt: new Date(act.occurredAt).toISOString(),
   }));
 
+  // Aggregate complete viewers list (anonymous public viewers + registered active viewers)
+  const fifteenMinsAgoMs = now.getTime() - 15 * 60 * 1000;
+  const userById = new Map<string, AppUserRecentEntry>();
+  for (const u of recentUsers) {
+    userById.set(u.id, u);
+  }
+
+  interface ViewerBucket {
+    visitorId: string;
+    viewerType: 'guest' | 'registered';
+    label: string;
+    civilId?: string;
+    role?: 'admin' | 'employee';
+    firstSeenMs: number;
+    lastSeenMs: number;
+    totalViews: number;
+    lastSection?: string;
+    sections: Map<string, number>;
+    deviceSummary?: string;
+  }
+
+  const viewerBuckets = new Map<string, ViewerBucket>();
+  let guestTotalViews = 0;
+
+  // Process oldest to newest so firstSeenMs & lastSeenMs are exact
+  const chronologicalActivities = [...activityRows].sort(
+    (a, b) => new Date(a.occurredAt).getTime() - new Date(b.occurredAt).getTime()
+  );
+
+  for (const act of chronologicalActivities) {
+    const ts = new Date(act.occurredAt).getTime();
+    if (!Number.isFinite(ts)) continue;
+    const isGuest =
+      act.appUserId.startsWith('visitor_') ||
+      act.appUserId.startsWith('viewer_') ||
+      act.eventType === 'viewer_visit' ||
+      act.eventType === 'viewer_section';
+
+    const regUser = !isGuest ? userById.get(act.appUserId) : undefined;
+    let bucket = viewerBuckets.get(act.appUserId);
+    if (!bucket) {
+      bucket = {
+        visitorId: act.appUserId,
+        viewerType: isGuest ? 'guest' : 'registered',
+        label: isGuest ? 'مشاهد / زائر' : regUser?.name || act.userName || 'مستخدم مسجل',
+        civilId: isGuest ? undefined : regUser?.civilId || act.civilId || undefined,
+        role: regUser?.role,
+        firstSeenMs: ts,
+        lastSeenMs: ts,
+        totalViews: 0,
+        lastSection: act.section || undefined,
+        sections: new Map<string, number>(),
+        deviceSummary: act.deviceSummary || regUser?.lastDeviceSummary || undefined,
+      };
+      viewerBuckets.set(act.appUserId, bucket);
+    }
+
+    bucket.totalViews += 1;
+    if (ts < bucket.firstSeenMs) bucket.firstSeenMs = ts;
+    if (ts >= bucket.lastSeenMs) {
+      bucket.lastSeenMs = ts;
+      if (act.section) bucket.lastSection = act.section;
+      if (act.deviceSummary) bucket.deviceSummary = act.deviceSummary;
+    }
+    if (act.section) {
+      bucket.sections.set(act.section, (bucket.sections.get(act.section) || 0) + 1);
+      if (isGuest) {
+        globalSectionCounts.set(act.section, (globalSectionCounts.get(act.section) || 0) + 1);
+      }
+    }
+    if (isGuest) {
+      guestTotalViews += 1;
+    }
+  }
+
+  // Also ensure any registered user with lastActiveAt appears in viewers list even if activity rows aged out
+  for (const reg of recentUsers) {
+    const activeIso = reg.lastActiveAt || reg.lastLoginAt;
+    if (!activeIso || viewerBuckets.has(reg.id)) continue;
+    const ts = Date.parse(activeIso);
+    if (!Number.isFinite(ts)) continue;
+    const secMap = new Map<string, number>();
+    for (const [k, v] of Object.entries(reg.sectionUsage || {})) {
+      secMap.set(k, v);
+    }
+    viewerBuckets.set(reg.id, {
+      visitorId: reg.id,
+      viewerType: 'registered',
+      label: reg.name,
+      civilId: reg.civilId,
+      role: reg.role,
+      firstSeenMs: Date.parse(reg.createdAtIso || reg.joinDate) || ts,
+      lastSeenMs: ts,
+      totalViews: Math.max(1, reg.loginCount || 0),
+      lastSection: reg.lastSection,
+      sections: secMap,
+      deviceSummary: reg.lastDeviceSummary,
+    });
+  }
+
+  // Assign clean sequential Arabic labels to guest viewers (e.g. "زائر مشاهد #1")
+  const sortedBuckets = Array.from(viewerBuckets.values()).sort(
+    (a, b) => b.lastSeenMs - a.lastSeenMs
+  );
+  let guestNumber = 0;
+  let onlineNowCount = 0;
+  let guestViewersCount = 0;
+  let guestViewsTodayCount = 0;
+
+  const viewers = sortedBuckets.map((b) => {
+    const isOnlineNow = b.lastSeenMs >= fifteenMinsAgoMs;
+    if (isOnlineNow) onlineNowCount += 1;
+    let displayLabel = b.label;
+    if (b.viewerType === 'guest') {
+      guestViewersCount += 1;
+      guestNumber += 1;
+      displayLabel = `زائر مشاهد #${guestNumber}`;
+      if (getKuwaitDateKey(new Date(b.lastSeenMs)) === todayKey) {
+        guestViewsTodayCount += 1;
+      }
+    }
+    const visitedSections = Array.from(b.sections.entries())
+      .map(([section, count]) => ({ section, count }))
+      .sort((a, b2) => b2.count - a.count)
+      .slice(0, 4);
+
+    return {
+      visitorId: b.visitorId,
+      label: displayLabel,
+      viewerType: b.viewerType,
+      civilId: b.civilId,
+      role: b.role,
+      firstSeenAt: new Date(b.firstSeenMs).toISOString(),
+      lastSeenAt: new Date(b.lastSeenMs).toISOString(),
+      totalViews: b.totalViews,
+      lastSection: b.lastSection || visitedSections[0]?.section,
+      visitedSections,
+      deviceSummary: b.deviceSummary,
+      isOnlineNow,
+    };
+  });
+
+  const combinedTotalSectionVisits = totalSectionVisits + guestTotalViews;
+  const mergedTopAppSections: AppSectionUsageStat[] = Array.from(globalSectionCounts.entries())
+    .map(([section, visits]) => ({
+      section,
+      visits,
+      percentage:
+        combinedTotalSectionVisits > 0
+          ? Math.round((visits / combinedTotalSectionVisits) * 100)
+          : 0,
+    }))
+    .sort((a, b) => b.visits - a.visits);
+
   return {
     stats: {
       totalUsers,
@@ -2865,13 +3142,21 @@ function computeStatsFromDbRows(
       activeTodayCount,
       activeLast7DaysCount,
       totalLoginSessions,
-      totalSectionVisits,
-      topAppSections,
+      totalSectionVisits: combinedTotalSectionVisits,
+      topAppSections: mergedTopAppSections,
       source: 'database',
       updatedAt: now.toISOString(),
     },
     recentUsers,
-    recentActivities,
+    recentActivities: recentActivities.slice(0, 300),
+    viewerSummary: {
+      onlineNowCount,
+      guestViewersCount,
+      guestViewsTodayCount,
+      registeredViewersTodayCount: activeTodayCount,
+      totalPageViews: combinedTotalSectionVisits + totalLoginSessions,
+    },
+    viewers,
   };
 }
 
@@ -2887,7 +3172,7 @@ export async function getDbPublicUserStats(): Promise<AppUserStatsSummary> {
 }
 
 export async function getDbAdminUserAnalytics(
-  caller?: string | { uid?: string; civilId?: string; pin?: string }
+  caller?: string | { uid?: string; verifiedAppUserId?: string; civilId?: string; pin?: string }
 ): Promise<{
   authorized: boolean;
   analytics?: AppUserAdminAnalytics;
@@ -2897,6 +3182,10 @@ export async function getDbAdminUserAnalytics(
     const rows = await db.select().from(users);
 
     const callerUid = typeof caller === 'string' ? caller : caller?.uid;
+    const callerVerifiedAppUserId =
+      typeof caller === 'object' && caller?.verifiedAppUserId
+        ? caller.verifiedAppUserId.trim()
+        : '';
     const callerCivilId =
       typeof caller === 'object' && caller?.civilId
         ? normalizeKuwaitCivilId(caller.civilId)
@@ -2907,11 +3196,13 @@ export async function getDbAdminUserAnalytics(
 
     if (callerUid) {
       authorizedCallerRow = rows.find((r) => r.uid === callerUid);
+    } else if (callerVerifiedAppUserId) {
+      authorizedCallerRow = rows.find((r) => r.appUserId === callerVerifiedAppUserId);
     } else if (callerCivilId && callerPin) {
       authorizedCallerRow = rows.find(
         (r) =>
           normalizeKuwaitCivilId(r.civilId) === callerCivilId &&
-          String(r.pin || '1234').trim() === callerPin
+          verifyPinSecret(callerPin, r.pin)
       );
     }
 
@@ -2936,7 +3227,7 @@ export async function getDbAdminUserAnalytics(
 
     const [activityRows, presenceRows, taskRows, teacherTaskRows, achievementRows, chatRows, ticketRows] =
       await Promise.all([
-        db.select().from(userActivityLogs).orderBy(desc(userActivityLogs.occurredAt)).limit(250),
+        db.select().from(userActivityLogs).orderBy(desc(userActivityLogs.occurredAt)).limit(1000),
         db
           .select({ appUserId: presenceLogs.appUserId, ts: presenceLogs.punchTimestamp })
           .from(presenceLogs),
@@ -3084,6 +3375,7 @@ export async function getDbEmployeeDirectory(
 
 export interface BackupCallerCredentials {
   uid?: string;
+  verifiedAppUserId?: string;
   civilId?: string;
   pin?: string;
   appUserId?: string;
@@ -3101,6 +3393,7 @@ async function resolveVerifiedBackupActor(
   const rows = await db.select().from(users);
 
   const callerUid = caller.uid?.trim();
+  const callerVerifiedAppUserId = caller.verifiedAppUserId?.trim();
   const callerCivil = caller.civilId ? normalizeKuwaitCivilId(caller.civilId) : '';
   const callerPin = caller.pin ? String(caller.pin).trim() : '';
   const callerAppUserId = caller.appUserId?.trim();
@@ -3109,16 +3402,19 @@ async function resolveVerifiedBackupActor(
   if (callerUid) {
     matchedRow = rows.find((r) => r.uid === callerUid);
   }
+  if (!matchedRow && callerVerifiedAppUserId) {
+    matchedRow = rows.find((r) => r.appUserId === callerVerifiedAppUserId);
+  }
   if (!matchedRow && callerCivil && callerPin) {
     matchedRow = rows.find(
       (r) =>
         normalizeKuwaitCivilId(r.civilId) === callerCivil &&
-        String(r.pin || '1234').trim() === callerPin
+        verifyPinSecret(callerPin, r.pin)
     );
   }
   if (!matchedRow && callerAppUserId && callerPin) {
     matchedRow = rows.find(
-      (r) => r.appUserId === callerAppUserId && String(r.pin || '1234').trim() === callerPin
+      (r) => r.appUserId === callerAppUserId && verifyPinSecret(callerPin, r.pin)
     );
   }
 
@@ -3456,6 +3752,7 @@ export async function deleteDbBackupSnapshot(
 
 export interface DualAuthCallerInput {
   uid?: string;
+  verifiedAppUserId?: string;
   civilId?: string;
   pin?: string;
   appUserId?: string;
@@ -3476,6 +3773,7 @@ export async function resolveDualAuthActor(
   const rows = await db.select().from(users);
 
   const callerUid = caller.uid?.trim();
+  const verifiedAppUserId = caller.verifiedAppUserId?.trim();
   const callerCivil = caller.civilId ? normalizeKuwaitCivilId(caller.civilId) : '';
   const callerPin = caller.pin ? String(caller.pin).trim() : '';
   const callerAppUserId = caller.appUserId?.trim();
@@ -3487,12 +3785,17 @@ export async function resolveDualAuthActor(
     matchedRow = rows.find((r) => r.uid === callerUid);
     if (matchedRow) viaGoogle = true;
   }
+  if (!matchedRow && verifiedAppUserId) {
+    matchedRow = rows.find(
+      (r) => !isRevokedDemoCivilId(r.civilId) && r.appUserId === verifiedAppUserId
+    );
+  }
   if (!matchedRow && callerCivil && callerPin) {
     matchedRow = rows.find(
       (r) =>
         !isRevokedDemoCivilId(r.civilId) &&
         normalizeKuwaitCivilId(r.civilId) === callerCivil &&
-        String(r.pin || '1234').trim() === callerPin
+        verifyPinSecret(callerPin, r.pin)
     );
   }
   if (!matchedRow && callerAppUserId && callerPin) {
@@ -3500,7 +3803,7 @@ export async function resolveDualAuthActor(
       (r) =>
         !isRevokedDemoCivilId(r.civilId) &&
         r.appUserId === callerAppUserId &&
-        String(r.pin || '1234').trim() === callerPin
+        verifyPinSecret(callerPin, r.pin)
     );
   }
 
@@ -3528,6 +3831,304 @@ export async function resolveDualAuthActor(
   };
 }
 
+// =========================================================================
+// Cloud SQL Circulars, Schools Directory & Mutual App Notifications CRUD
+// =========================================================================
+
+function parseStringArrayJson(raw: string | null | undefined): string[] {
+  if (!raw) return [];
+  try {
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? parsed.filter((v): v is string => typeof v === 'string') : [];
+  } catch {
+    return [];
+  }
+}
+
+function mapRowToCircular(row: typeof circulars.$inferSelect): Circular {
+  return {
+    id: row.circularId,
+    decreeNumber: row.decreeNumber,
+    title: row.title,
+    issuer: row.issuer,
+    issueDate: row.issueDate,
+    category: row.category as CircularCategory,
+    imageUrl: row.imageUrl || '',
+    summary: row.summary || '',
+    tags: parseStringArrayJson(row.tagsJson),
+    isImportant: Boolean(row.isImportant),
+    uploadedBy: row.uploadedBy || undefined,
+    createdAt: row.circularCreatedAt,
+    fileType: (row.fileType as Circular['fileType']) || undefined,
+    pdfUrl: row.pdfUrl || undefined,
+    fileName: row.fileName || undefined,
+    fileSize: row.fileSize || undefined,
+    fullText: row.fullText || undefined,
+    decisionArticles: row.decisionArticlesJson
+      ? parseStringArrayJson(row.decisionArticlesJson)
+      : undefined,
+    signatoryTitle: row.signatoryTitle || undefined,
+  };
+}
+
+export async function getAllDbCirculars(): Promise<Circular[]> {
+  try {
+    const rows = await db.select().from(circulars);
+    return rows
+      .map(mapRowToCircular)
+      .sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+  } catch (error) {
+    console.error('Database getAllDbCirculars failed:', error);
+    return [];
+  }
+}
+
+export async function upsertDbCircular(circ: Circular): Promise<Circular> {
+  const nowIso = new Date().toISOString();
+  const values = {
+    circularId: circ.id,
+    decreeNumber: (circ.decreeNumber || '').slice(0, 120),
+    title: (circ.title || 'نشرة إدارية').slice(0, 400),
+    issuer: (circ.issuer || 'العاصمة').slice(0, 200),
+    issueDate: circ.issueDate || nowIso.split('T')[0],
+    category: circ.category || 'نشرات دورية',
+    imageUrl: circ.imageUrl || '',
+    summary: circ.summary || '',
+    tagsJson: JSON.stringify(Array.isArray(circ.tags) ? circ.tags : []),
+    isImportant: Boolean(circ.isImportant),
+    uploadedBy: circ.uploadedBy || null,
+    fileType: circ.fileType || null,
+    pdfUrl: circ.pdfUrl || null,
+    fileName: circ.fileName || null,
+    fileSize: circ.fileSize || null,
+    fullText: circ.fullText || null,
+    decisionArticlesJson: Array.isArray(circ.decisionArticles)
+      ? JSON.stringify(circ.decisionArticles)
+      : null,
+    signatoryTitle: circ.signatoryTitle || null,
+    circularCreatedAt: circ.createdAt || nowIso,
+  };
+
+  const upserted = await db
+    .insert(circulars)
+    .values(values)
+    .onConflictDoUpdate({
+      target: circulars.circularId,
+      set: values,
+    })
+    .returning();
+
+  return mapRowToCircular(upserted[0]);
+}
+
+export async function deleteDbCircular(circularId: string): Promise<void> {
+  await db.delete(circulars).where(eq(circulars.circularId, circularId));
+}
+
+export async function clearAllDbCirculars(): Promise<void> {
+  await db.delete(circulars);
+}
+
+function mapRowToSchool(row: typeof schools.$inferSelect, includeDbNo = true): SchoolItem {
+  return {
+    id: row.schoolId,
+    name: row.name,
+    stage: row.stage as SchoolStageType,
+    district: row.district || undefined,
+    dbNo: includeDbNo ? row.dbNo || undefined : undefined,
+    gender: (row.gender as SchoolItem['gender']) || undefined,
+    area: row.area || undefined,
+    sequenceNo: row.sequenceNo ?? undefined,
+    pdfSource: row.pdfSource || undefined,
+    createdAt: row.schoolCreatedAt,
+  };
+}
+
+export async function getAllDbSchools(includeDbNo = false): Promise<SchoolItem[]> {
+  try {
+    const rows = await db.select().from(schools);
+    return rows
+      .map((r) => mapRowToSchool(r, includeDbNo))
+      .sort((a, b) => a.name.localeCompare(b.name, 'ar'));
+  } catch (error) {
+    console.error('Database getAllDbSchools failed:', error);
+    return [];
+  }
+}
+
+export async function upsertDbSchool(school: SchoolItem): Promise<SchoolItem> {
+  const nowIso = new Date().toISOString();
+  const values = {
+    schoolId: school.id,
+    name: (school.name || '').trim().slice(0, 260),
+    stage: school.stage || 'ابتدائي',
+    district: school.district || null,
+    dbNo: school.dbNo || null,
+    gender: school.gender || null,
+    area: school.area || null,
+    sequenceNo: typeof school.sequenceNo === 'number' ? school.sequenceNo : null,
+    pdfSource: school.pdfSource || null,
+    schoolCreatedAt: school.createdAt || nowIso,
+  };
+
+  const upserted = await db
+    .insert(schools)
+    .values(values)
+    .onConflictDoUpdate({
+      target: schools.schoolId,
+      set: values,
+    })
+    .returning();
+
+  return mapRowToSchool(upserted[0], true);
+}
+
+export async function deleteDbSchool(schoolId: string): Promise<void> {
+  await db.delete(schools).where(eq(schools.schoolId, schoolId));
+}
+
+export async function createDbNotification(params: {
+  id?: string;
+  targetAppUserId?: string | null; // null = broadcast to all, '__admins__' = all admins, else specific user
+  title: string;
+  message: string;
+  type?: NotificationType;
+  priority?: 'high' | 'normal' | 'low';
+  linkTab?: string;
+  createdByAppUserId?: string;
+}): Promise<AppNotification> {
+  const nowIso = new Date().toISOString();
+  const notifId =
+    params.id || `cnotif_${Date.now()}_${Math.random().toString(36).substring(2, 7)}`;
+
+  const values = {
+    notificationId: notifId,
+    targetAppUserId: params.targetAppUserId ?? null,
+    title: params.title.slice(0, 260),
+    message: params.message.slice(0, 1200),
+    type: params.type || 'system',
+    priority: params.priority || 'normal',
+    linkTab: params.linkTab || null,
+    readByJson: '[]',
+    deletedByJson: '[]',
+    createdByAppUserId: params.createdByAppUserId || null,
+    notificationTimestamp: nowIso,
+  };
+
+  await db
+    .insert(appNotifications)
+    .values(values)
+    .onConflictDoNothing({ target: appNotifications.notificationId });
+
+  return {
+    id: notifId,
+    title: values.title,
+    message: values.message,
+    type: values.type as NotificationType,
+    timestamp: nowIso,
+    isRead: false,
+    linkTab: values.linkTab || undefined,
+    priority: values.priority,
+  };
+}
+
+export async function getDbNotificationsForUser(
+  appUserId: string,
+  isAdmin: boolean
+): Promise<AppNotification[]> {
+  try {
+    const rows = await db
+      .select()
+      .from(appNotifications)
+      .orderBy(desc(appNotifications.createdAt))
+      .limit(120);
+
+    const visible: AppNotification[] = [];
+    for (const row of rows) {
+      const target = row.targetAppUserId;
+      const isTargeted =
+        target === null ||
+        target === '' ||
+        target === appUserId ||
+        (isAdmin && target === '__admins__');
+      if (!isTargeted) continue;
+
+      const deletedBy = parseStringArrayJson(row.deletedByJson);
+      if (deletedBy.includes(appUserId)) continue;
+
+      const readBy = parseStringArrayJson(row.readByJson);
+      visible.push({
+        id: row.notificationId,
+        title: row.title,
+        message: row.message,
+        type: (row.type as NotificationType) || 'system',
+        timestamp: row.notificationTimestamp,
+        isRead: readBy.includes(appUserId),
+        linkTab: row.linkTab || undefined,
+        priority: (row.priority as 'high' | 'normal' | 'low') || 'normal',
+      });
+    }
+    return visible.sort((a, b) => b.timestamp.localeCompare(a.timestamp));
+  } catch (error) {
+    console.error('Database getDbNotificationsForUser failed:', error);
+    return [];
+  }
+}
+
+export async function markDbNotificationRead(notificationId: string, appUserId: string): Promise<void> {
+  const rows = await db
+    .select()
+    .from(appNotifications)
+    .where(eq(appNotifications.notificationId, notificationId))
+    .limit(1);
+  if (!rows.length) return;
+  const readBy = new Set(parseStringArrayJson(rows[0].readByJson));
+  readBy.add(appUserId);
+  await db
+    .update(appNotifications)
+    .set({ readByJson: JSON.stringify(Array.from(readBy)) })
+    .where(eq(appNotifications.id, rows[0].id));
+}
+
+export async function markAllDbNotificationsRead(appUserId: string, isAdmin: boolean): Promise<void> {
+  const rows = await db.select().from(appNotifications).limit(200);
+  for (const row of rows) {
+    const target = row.targetAppUserId;
+    const isTargeted =
+      target === null ||
+      target === '' ||
+      target === appUserId ||
+      (isAdmin && target === '__admins__');
+    if (!isTargeted) continue;
+    const readBy = new Set(parseStringArrayJson(row.readByJson));
+    if (!readBy.has(appUserId)) {
+      readBy.add(appUserId);
+      await db
+        .update(appNotifications)
+        .set({ readByJson: JSON.stringify(Array.from(readBy)) })
+        .where(eq(appNotifications.id, row.id));
+    }
+  }
+}
+
+export async function deleteDbNotificationForUser(
+  notificationId: string,
+  appUserId: string
+): Promise<void> {
+  const rows = await db
+    .select()
+    .from(appNotifications)
+    .where(eq(appNotifications.notificationId, notificationId))
+    .limit(1);
+  if (!rows.length) return;
+  const deletedBy = new Set(parseStringArrayJson(rows[0].deletedByJson));
+  deletedBy.add(appUserId);
+  await db
+    .update(appNotifications)
+    .set({ deletedByJson: JSON.stringify(Array.from(deletedBy)) })
+    .where(eq(appNotifications.id, rows[0].id));
+}
+
 export interface ScopedCloudSnapshot {
   users: UserProfile[];
   presenceLogs: PresenceAttendanceRecord[];
@@ -3536,6 +4137,9 @@ export interface ScopedCloudSnapshot {
   achievements: Achievement[];
   aiChatSessions: AiChatSession[];
   aiSupportTickets: SupportTicket[];
+  circulars: Circular[];
+  schools: SchoolItem[];
+  notifications: AppNotification[];
 }
 
 export async function getScopedDbSnapshotForActor(
@@ -3544,6 +4148,8 @@ export async function getScopedDbSnapshotForActor(
   await ensureRootAdminSeeded();
   const isFullScope = actor.canManageUsers || actor.canManageDataAcrossUsers;
   const filterUserId = isFullScope ? undefined : actor.profile.id;
+  const canAccessSchoolsDb =
+    isFullScope || Boolean(actor.profile.isAuthorizedByAdmin && actor.profile.permissions?.canAccessSchoolsDb);
 
   const [
     usersList,
@@ -3553,6 +4159,9 @@ export async function getScopedDbSnapshotForActor(
     achievementsList,
     aiSessionsList,
     aiTicketsList,
+    circularsList,
+    schoolsList,
+    notificationsList,
   ] = await Promise.all([
     isFullScope ? getAllDbUsers() : Promise.resolve([actor.profile]),
     getAllDbPresenceLogs(filterUserId),
@@ -3561,6 +4170,9 @@ export async function getScopedDbSnapshotForActor(
     getAllDbAchievements(filterUserId),
     getAllDbAiChatSessions(filterUserId),
     getAllDbAiSupportTickets(filterUserId),
+    getAllDbCirculars(),
+    getAllDbSchools(canAccessSchoolsDb),
+    getDbNotificationsForUser(actor.profile.id, isFullScope),
   ]);
 
   return {
@@ -3571,6 +4183,9 @@ export async function getScopedDbSnapshotForActor(
     achievements: achievementsList,
     aiChatSessions: aiSessionsList,
     aiSupportTickets: aiTicketsList,
+    circulars: circularsList,
+    schools: schoolsList,
+    notifications: notificationsList,
   };
 }
 
@@ -3686,13 +4301,24 @@ export async function authenticateAndSyncCivilPinUser(params: {
     }
   }
 
-  const expectedPin = String(matchedRow.pin || '1234').trim();
-  if (cleanPin !== expectedPin) {
+  if (!verifyPinSecret(cleanPin, matchedRow.pin)) {
     return {
       ok: false,
       statusCode: 403,
       error: 'الرقم السري غير صحيح. يمكنك الضغط على «نسيت رمز الدخول (PIN)؟» لتعيين رمز جديد فوراً.',
     };
+  }
+
+  // Transparently upgrade legacy plaintext PIN to scrypt hash on successful login
+  if (!String(matchedRow.pin || '').startsWith('scrypt$')) {
+    try {
+      await db
+        .update(users)
+        .set({ pin: hashPinSecret(cleanPin), updatedAt: new Date() })
+        .where(eq(users.id, matchedRow.id));
+    } catch {
+      // Non-fatal background hash upgrade
+    }
   }
 
   const profile = mapRowToUserProfile(matchedRow);
@@ -3747,6 +4373,193 @@ export async function authenticateAndSyncCivilPinUser(params: {
     snapshot,
   };
 }
+
+// =========================================================================
+// Ticket Satisfaction Rating & Anonymous FAQ Aggregation
+// =========================================================================
+
+export async function rateDbAiSupportTicket(
+  ticketId: string,
+  params: {
+    rating?: number;
+    helpful?: 'helpful' | 'needs_followup';
+  }
+): Promise<SupportTicket | null> {
+  try {
+    const existingRows = await db
+      .select()
+      .from(aiSupportTickets)
+      .where(eq(aiSupportTickets.ticketId, ticketId))
+      .limit(1);
+    if (!existingRows.length) return null;
+
+    const nowIso = new Date().toISOString();
+    const updateData: Record<string, any> = {
+      ratedAt: nowIso,
+    };
+    if (typeof params.rating === 'number' && params.rating >= 1 && params.rating <= 5) {
+      updateData.satisfactionRating = Math.round(params.rating);
+    }
+    if (params.helpful === 'helpful' || params.helpful === 'needs_followup') {
+      updateData.satisfactionHelpful = params.helpful;
+    }
+
+    const updated = await db
+      .update(aiSupportTickets)
+      .set(updateData)
+      .where(eq(aiSupportTickets.ticketId, ticketId))
+      .returning();
+
+    return updated.length ? mapRowToSupportTicket(updated[0]) : null;
+  } catch (error) {
+    console.error('Database rateDbAiSupportTicket failed:', error);
+    throw new Error('تعذر حفظ تقييم الرضا في قاعدة البيانات حالياً.', { cause: error });
+  }
+}
+
+export async function getPublicSuggestionFaqStats(): Promise<{
+  categoryCounts: Record<string, number>;
+  totalRated: number;
+  averageRating: number;
+}> {
+  try {
+    const rows = await db
+      .select({
+        category: aiSupportTickets.category,
+        satisfactionRating: aiSupportTickets.satisfactionRating,
+      })
+      .from(aiSupportTickets);
+
+    const categoryCounts: Record<string, number> = {};
+    let totalRated = 0;
+    let sumRatings = 0;
+
+    for (const r of rows) {
+      if (r.category) {
+        categoryCounts[r.category] = (categoryCounts[r.category] || 0) + 1;
+      }
+      if (typeof r.satisfactionRating === 'number' && r.satisfactionRating >= 1 && r.satisfactionRating <= 5) {
+        totalRated += 1;
+        sumRatings += r.satisfactionRating;
+      }
+    }
+
+    return {
+      categoryCounts,
+      totalRated,
+      averageRating: totalRated > 0 ? Math.round((sumRatings / totalRated) * 10) / 10 : 0,
+    };
+  } catch (error) {
+    console.error('Database getPublicSuggestionFaqStats failed:', error);
+    return { categoryCounts: {}, totalRated: 0, averageRating: 0 };
+  }
+}
+
+// =========================================================================
+// Personal Documents & Attachments Archive (Private Per-User Cloud SQL)
+// =========================================================================
+
+function mapRowToPersonalDocument(row: typeof personalDocuments.$inferSelect): PersonalDocument {
+  return {
+    id: row.docId,
+    userId: row.appUserId,
+    title: row.title,
+    category: row.category as PersonalDocumentCategory,
+    year: row.docYear,
+    docDate: row.docDate,
+    issuer: row.issuer || undefined,
+    notes: row.notes || undefined,
+    fileName: row.fileName,
+    mimeType: row.mimeType,
+    fileSize: row.fileSize,
+    fileDataUrl: row.fileDataUrl,
+    createdAt: row.docCreatedAt,
+  };
+}
+
+export async function getDbPersonalDocuments(appUserId: string): Promise<PersonalDocument[]> {
+  try {
+    const rows = await db
+      .select()
+      .from(personalDocuments)
+      .where(eq(personalDocuments.appUserId, appUserId))
+      .orderBy(desc(personalDocuments.id));
+    return rows.map(mapRowToPersonalDocument);
+  } catch (error) {
+    console.error('Database getDbPersonalDocuments failed:', error);
+    throw new Error('تعذر جلب أرشيف المستندات الشخصية حالياً.', { cause: error });
+  }
+}
+
+export async function getDbPersonalDocumentById(docId: string): Promise<PersonalDocument | null> {
+  try {
+    const rows = await db
+      .select()
+      .from(personalDocuments)
+      .where(eq(personalDocuments.docId, docId))
+      .limit(1);
+    return rows.length ? mapRowToPersonalDocument(rows[0]) : null;
+  } catch (error) {
+    console.error('Database getDbPersonalDocumentById failed:', error);
+    throw new Error('تعذر قراءة بيانات المستند حالياً.', { cause: error });
+  }
+}
+
+export async function upsertDbPersonalDocument(
+  doc: PersonalDocument,
+  userUid: string
+): Promise<PersonalDocument> {
+  try {
+    const nowIso = new Date().toISOString();
+    const values = {
+      docId: doc.id,
+      userUid: userUid || `app:${doc.userId}`,
+      appUserId: doc.userId,
+      title: doc.title.slice(0, 220),
+      category: doc.category,
+      docYear: doc.year,
+      docDate: doc.docDate,
+      issuer: doc.issuer ? doc.issuer.slice(0, 160) : null,
+      notes: doc.notes ? doc.notes.slice(0, 1500) : null,
+      fileName: doc.fileName.slice(0, 220),
+      mimeType: doc.mimeType.slice(0, 80),
+      fileSize: Math.max(0, Math.round(doc.fileSize || 0)),
+      fileDataUrl: doc.fileDataUrl,
+      docCreatedAt: doc.createdAt || nowIso,
+    };
+
+    const upserted = await db
+      .insert(personalDocuments)
+      .values(values)
+      .onConflictDoUpdate({
+        target: personalDocuments.docId,
+        set: {
+          title: values.title,
+          category: values.category,
+          docYear: values.docYear,
+          docDate: values.docDate,
+          issuer: values.issuer,
+          notes: values.notes,
+        },
+      })
+      .returning();
+
+    return mapRowToPersonalDocument(upserted[0]);
+  } catch (error) {
+    console.error('Database upsertDbPersonalDocument failed:', error);
+    throw new Error('تعذر حفظ المستند في الأرشيف السحابي حالياً.', { cause: error });
+  }
+}
+
+export async function deleteDbPersonalDocument(docId: string): Promise<void> {
+  try {
+    await db.delete(personalDocuments).where(eq(personalDocuments.docId, docId));
+  } catch (error) {
+    console.error('Database deleteDbPersonalDocument failed:', error);
+    throw new Error('تعذر حذف المستند من الأرشيف السحابي حالياً.', { cause: error });
+  }
+}
+
 
 
 

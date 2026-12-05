@@ -43,7 +43,9 @@ import {
   RefreshCw,
   MessageCircle,
   Search,
+  Languages,
 } from 'lucide-react';
+import { useLanguage } from '../i18n/LanguageContext.tsx';
 import {
   getSavedLoginCredentials,
   saveLoginCredentials,
@@ -160,6 +162,7 @@ export const LoginView: React.FC<LoginViewProps> = ({
   onUpdateApp,
   isUpdatingApp = false,
 }) => {
+  const { isEn, toggleLang, t } = useLanguage();
   const officialWebUrl = useOfficialWebUrl();
   // Official Web Link Copy & Pre-Login App Update State
   const [loginQuickLinkType, setLoginQuickLinkType] = useState<QuickShareLinkType>('home');
@@ -427,9 +430,10 @@ export const LoginView: React.FC<LoginViewProps> = ({
           hydrateFromCloudSnapshot(cloudAuth.snapshot);
           onCloudSnapshotSynced?.();
         }
-        saveLoginCredentials(cloudAuth.user, cloudAuth.user.pin || cred.pin, false);
+        const effectivePin = cloudAuth.user.pin || cred.pin;
+        saveLoginCredentials(cloudAuth.user, effectivePin, false);
         setSavedCredentials(getSavedLoginCredentials());
-        onLoginSuccess(cloudAuth.user, 'quick_login', true);
+        onLoginSuccess({ ...cloudAuth.user, pin: effectivePin }, 'quick_login', true);
         return;
       }
 
@@ -562,7 +566,6 @@ export const LoginView: React.FC<LoginViewProps> = ({
     try {
       const lookup = await checkCivilIdRecoveryAccount({
         civilId: cleanCiv,
-        localUserHint: localFound,
       });
       setRecoveryLookupResult(lookup);
       if (lookup.hasRegisteredEmail) {
@@ -642,11 +645,11 @@ export const LoginView: React.FC<LoginViewProps> = ({
     }
 
     if (channelToUse === 'email') {
-      if (!hasLookupTicket && !hasEmail && !(options?.isChannelSwitch && hasPhone)) {
-        setErrorMsg('يرجى التحقق من الرقم المدني والبريد الإلكتروني المسجل أولاً قبل إرسال الرمز.');
+      if (!hasEmail && !(options?.isChannelSwitch && hasPhone)) {
+        setErrorMsg('يرجى إدخال البريد الإلكتروني المسجل بالحساب أولاً لمطابقة الهوية قبل إرسال الرمز.');
         return false;
       }
-    } else if (!hasLookupTicket && !hasPhone && !(options?.isChannelSwitch && hasEmail)) {
+    } else if (!hasPhone && !(options?.isChannelSwitch && hasEmail)) {
       setErrorMsg('يرجى إدخال رقم هاتف الواتساب المسجل بالحساب (8 أرقام كويتية على الأقل) لمطابقة الهوية.');
       return false;
     }
@@ -666,7 +669,6 @@ export const LoginView: React.FC<LoginViewProps> = ({
         recoveryTicketToken: activeTicketToken,
         channel: channelToUse,
         purpose: otpPurpose,
-        localUserHint: localFound,
       });
 
       const summary = res.userSummary;
@@ -697,8 +699,8 @@ export const LoginView: React.FC<LoginViewProps> = ({
       setActiveChallengeId(res.challengeId || null);
       setVerifiedResetToken(null);
       setWasSentViaApi(Boolean(res.sentAutomatically));
-      setWhatsappDispatchUrl(res.whatsappUrl || '');
-      setOtpCode(res.directVerifyCode || '');
+      setWhatsappDispatchUrl('');
+      setOtpCode('');
       setMaskedOtpPhone(res.maskedPhone || maskPhone(resolvedUser.phone));
       setMaskedOtpEmail(res.maskedEmail || maskEmail(resolvedUser.email));
       setOtpInputs(['', '', '', '', '', '']);
@@ -709,63 +711,12 @@ export const LoginView: React.FC<LoginViewProps> = ({
       playChimeTone();
 
       if (channelToUse === 'email') {
-        if (res.sentAutomatically) {
-          showNotice('تم إرسال رمز التحقق بنجاح عبر خدمة SMTP إلى بريدك الإلكتروني المسجل.');
-        } else {
-          showNotice('تم إصدار رمز التحقق عبر معاينة البريد الفورية الاحتياطية.');
-        }
-      } else if (res.sentAutomatically) {
-        showNotice('تم إرسال رمز التحقق تلقائياً عبر بوابة واتساب إلى رقمك المسجل.');
+        showNotice('تم إرسال رمز التحقق بنجاح عبر خدمة SMTP إلى بريدك الإلكتروني المسجل.');
       } else {
-        showNotice(`تمت مطابقة الهوية وإصدار رمز التحقق عبر ${getChannelArabicLabel(channelToUse)}.`);
+        showNotice('تم إرسال رمز التحقق تلقائياً عبر بوابة واتساب إلى رقمك المسجل.');
       }
       return true;
     } catch (err: any) {
-      // Only fall back to local offline verification if network fetch itself failed
-      if (err instanceof TypeError && localFound) {
-        const offlineVerified =
-          recoveryLookupResult?.found && recoveryLookupResult.userSummary?.civilId === cleanCiv;
-        if (!offlineVerified) {
-          if (channelToUse === 'email') {
-            if (hasEmail && !doLocalEmailsMatch(localFound.email, cleanEmail)) {
-              setErrorMsg(
-                'البريد الإلكتروني المدخل غير مطابق للبريد الإلكتروني المسجل لهذا الرقم المدني في الملف الوظيفي.'
-              );
-              return false;
-            }
-          } else if (hasPhone && !doLocalPhonesMatch(localFound.phone, cleanPhone)) {
-            setErrorMsg(
-              'رقم هاتف الواتساب المدخل غير مطابق للرقم المسجل لهذا الرقم المدني في الملف الوظيفي.'
-            );
-            return false;
-          }
-        }
-
-        const localCode = Math.floor(100000 + Math.random() * 900000).toString();
-        setTargetOtpUser(localFound);
-        setActiveChallengeId(null);
-        setVerifiedResetToken(null);
-        setWasSentViaApi(false);
-        setOtpCode(localCode);
-        setWhatsappDispatchUrl(
-          buildLocalWhatsAppLink(localFound.phone || cleanPhone, localFound.name, localCode)
-        );
-        setMaskedOtpPhone(maskPhone(localFound.phone));
-        setMaskedOtpEmail(maskEmail(localFound.email));
-        setOtpInputs(['', '', '', '', '', '']);
-        setOtpCountdown(60);
-        setOtpValiditySeconds(300);
-        setCanResend(false);
-        setForgotStep('otp_verify');
-        playChimeTone();
-        showNotice(
-          channelToUse === 'email'
-            ? 'تمت مطابقة الهوية محلياً وتجهيز رسالة التحقق البريدية.'
-            : 'تم إصدار رمز التحقق محلياً وتجهيز رسالة واتساب المباشرة.'
-        );
-        return true;
-      }
-
       setErrorMsg(
         err?.message ||
           (channelToUse === 'email'
@@ -1183,7 +1134,7 @@ export const LoginView: React.FC<LoginViewProps> = ({
         } else {
           removeSavedLoginCredential(cloudAuth.user.civilId);
         }
-        onLoginSuccess(cloudAuth.user, 'civil_pin', rememberCredentials);
+        onLoginSuccess({ ...cloudAuth.user, pin: cleanPin }, 'civil_pin', rememberCredentials);
         return;
       }
 
@@ -1370,29 +1321,6 @@ export const LoginView: React.FC<LoginViewProps> = ({
     } finally {
       setIsAppleLoading(false);
     }
-  };
-
-  // One-click Guest / Reviewer Demo Mode (allows full preview without personal Civil ID - Apple 2.1)
-  const handleGuestDemoLogin = () => {
-    setErrorMsg(null);
-    const demoUser: UserProfile = {
-      id: 'demo_reviewer_account',
-      name: 'مستخدم تجريبي (معاينة)',
-      civilId: '299010100001',
-      employeeNumber: '299010100001',
-      jobTitle: 'معلم / موظف — حساب معاينة',
-      department: 'العاصمة — وضع المعاينة السريعة',
-      workplace: 'العاصمة',
-      zone: 'العاصمة',
-      role: 'employee',
-      email: 'demo@alasima-injaz.app',
-      phone: '',
-      joinDate: new Date().toISOString().slice(0, 10),
-      avatarColor: 'bg-emerald-600',
-      pin: '0000',
-    };
-    onRegisterUser(demoUser, { skipCloudPush: true });
-    onLoginSuccess(demoUser, 'civil_pin', false);
   };
 
   // Link authenticated Google identity to an existing Civil ID + PIN
@@ -1585,12 +1513,12 @@ export const LoginView: React.FC<LoginViewProps> = ({
             type="button"
             className="relative group cursor-pointer rounded-[26px] p-0.5 bg-gradient-to-br from-amber-300 via-amber-400 to-amber-600 shadow-xl shadow-emerald-950/25 transition-transform hover:scale-105 active:scale-95"
             onClick={onOpenAppIcon}
-            title="معاينة وتحميل شعار بوابة إنجاز الإلكترونية"
-            aria-label="شعار بوابة إنجاز الإلكترونية"
+            title={t('معاينة وتحميل شعار بوابة إنجاز الإلكترونية', 'Preview and download Injaz Portal logo')}
+            aria-label={t('شعار بوابة إنجاز الإلكترونية', 'Injaz Portal Logo')}
           >
             <img
               src="/assets/aistudio/______________50906eb8.jpeg"
-              alt="شعار بوابة إنجاز الإلكترونية - العاصمة العاصمة"
+              alt={t('شعار بوابة إنجاز الإلكترونية', 'Injaz Portal Logo')}
               className="w-24 h-24 sm:w-28 sm:h-28 rounded-[24px] object-cover block"
             />
           </button>
@@ -1598,19 +1526,32 @@ export const LoginView: React.FC<LoginViewProps> = ({
           <div className="mt-4 space-y-1">
             <div className="inline-flex items-center gap-1.5 text-xs font-bold text-emerald-800 dark:text-emerald-300">
               <ShieldCheck className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400" />
-              <span>العاصمة</span>
+              <span>{t('العاصمة', 'Capital District')}</span>
             </div>
             <h1 className="text-2xl sm:text-3xl font-black tracking-tight text-slate-900 dark:text-white">
-              بوابة إنجاز الإلكترونية
+              {t('بوابة إنجاز الإلكترونية', 'Injaz Electronic Portal')}
             </h1>
             <p className="text-xs sm:text-sm text-slate-500 dark:text-slate-400 max-w-md mx-auto leading-relaxed">
-              المنصة الموحدة لإدارة المهام الميدانية، متابعة المشاريع التعليمية وبصمة الحضور والانصراف اليومي
+              {t(
+                'المنصة الموحدة لإدارة المهام الميدانية، متابعة المشاريع التعليمية وبصمة الحضور والانصراف اليومي',
+                'Unified platform for managing field tasks, tracking educational projects, and daily attendance check-ins'
+              )}
             </p>
           </div>
         </div>
 
-        {/* Quick Utility Links (App Icon, Share Link & Direct App Update) */}
+        {/* Quick Utility Links (Language Toggle, App Icon, Share Link & Direct App Update) */}
         <div className="flex items-center justify-center gap-2 flex-wrap pt-1">
+          <button
+            type="button"
+            onClick={toggleLang}
+            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-emerald-200 dark:border-emerald-800 bg-emerald-50/90 dark:bg-emerald-950/50 hover:bg-emerald-100 dark:hover:bg-emerald-900/60 text-xs font-extrabold text-emerald-800 dark:text-emerald-300 transition-colors cursor-pointer whitespace-nowrap shrink-0"
+            title={isEn ? 'التبديل إلى اللغة العربية' : 'Switch to English'}
+          >
+            <Languages className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400" />
+            <span>{isEn ? 'عربي' : 'English'}</span>
+          </button>
+
           {onOpenAppIcon && (
             <button
               type="button"
@@ -1618,7 +1559,7 @@ export const LoginView: React.FC<LoginViewProps> = ({
               className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg border border-slate-200 dark:border-slate-800 bg-white/80 dark:bg-slate-900/80 hover:bg-slate-50 dark:hover:bg-slate-800 text-xs font-semibold text-slate-700 dark:text-slate-300 transition-colors cursor-pointer whitespace-nowrap shrink-0"
             >
               <Sparkles className="w-3.5 h-3.5 text-amber-500" />
-              <span>أيقونة التطبيق</span>
+              <span>{t('أيقونة التطبيق', 'App Icon')}</span>
             </button>
           )}
 
@@ -1629,7 +1570,7 @@ export const LoginView: React.FC<LoginViewProps> = ({
               className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg border border-blue-200 dark:border-blue-800 bg-blue-50/90 dark:bg-blue-950/50 hover:bg-blue-100 dark:hover:bg-blue-900/60 text-xs font-bold text-blue-800 dark:text-blue-300 transition-colors cursor-pointer whitespace-nowrap shrink-0"
             >
               <Globe className="w-3.5 h-3.5 text-blue-600 dark:text-blue-400" />
-              <span>إنشاء رابط ويب</span>
+              <span>{t('إنشاء رابط ويب', 'Share Web Link')}</span>
             </button>
           )}
 
@@ -1644,7 +1585,10 @@ export const LoginView: React.FC<LoginViewProps> = ({
               }
             }}
             className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-teal-200 dark:border-teal-800 bg-teal-50/90 dark:bg-teal-950/50 hover:bg-teal-100 dark:hover:bg-teal-900/60 text-xs font-bold text-teal-800 dark:text-teal-300 transition-colors cursor-pointer whitespace-nowrap shrink-0 disabled:opacity-65"
-            title="فحص النسخة الأحدث ومسح الكاش وتحديث التطبيق قبل الدخول"
+            title={t(
+              'فحص النسخة الأحدث ومسح الكاش وتحديث التطبيق قبل الدخول',
+              'Check for the latest release, clear cache, and refresh before signing in'
+            )}
           >
             <RefreshCw
               className={`w-3.5 h-3.5 text-teal-600 dark:text-teal-400 ${
@@ -1652,17 +1596,19 @@ export const LoginView: React.FC<LoginViewProps> = ({
               }`}
             />
             <span>
-              {isUpdatingApp || isUpdatingWebVersion ? 'جاري التحديث...' : 'تحديث التطبيق'}
+              {isUpdatingApp || isUpdatingWebVersion
+                ? t('جاري التحديث...', 'Updating...')
+                : t('تحديث التطبيق', 'Update App')}
             </span>
           </button>
         </div>
 
         {/* Official Direct Web App URL Bar on Login Screen */}
-        <div className="p-3 rounded-2xl bg-white/95 dark:bg-slate-900/95 border border-slate-200 dark:border-slate-800 text-right space-y-2">
+        <div className="p-3 rounded-2xl bg-white/95 dark:bg-slate-900/95 border border-slate-200 dark:border-slate-800 text-start space-y-2">
           <div className="flex items-center justify-between gap-2 text-xs flex-wrap">
             <span className="font-bold text-slate-800 dark:text-slate-200 flex items-center gap-1.5">
               <Globe className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400 shrink-0" />
-              <span>رابط التطبيق ويب السريع</span>
+              <span>{t('رابط التطبيق ويب السريع', 'Quick Web App Link')}</span>
               <span className="text-[11px] font-mono tabular-nums font-normal text-slate-500 dark:text-slate-400">
                 · {APP_RELEASE_TAG}
               </span>
@@ -1678,7 +1624,7 @@ export const LoginView: React.FC<LoginViewProps> = ({
                     : 'text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white'
                 }`}
               >
-                الشاشة الرئيسية
+                {t('الشاشة الرئيسية', 'Home Screen')}
               </button>
               <button
                 type="button"
@@ -1689,7 +1635,7 @@ export const LoginView: React.FC<LoginViewProps> = ({
                     : 'text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white'
                 }`}
               >
-                رابط التثبيت
+                {t('رابط التثبيت', 'Install Link')}
               </button>
             </div>
           </div>
@@ -1712,7 +1658,7 @@ export const LoginView: React.FC<LoginViewProps> = ({
                 ) : (
                   <Copy className="w-3.5 h-3.5" />
                 )}
-                <span>{copiedOfficialWebUrl ? 'تم النسخ' : 'نسخ الرابط'}</span>
+                <span>{copiedOfficialWebUrl ? t('تم النسخ', 'Copied') : t('نسخ الرابط', 'Copy Link')}</span>
               </button>
 
               <a
@@ -1720,10 +1666,10 @@ export const LoginView: React.FC<LoginViewProps> = ({
                 target="_blank"
                 rel="noopener noreferrer"
                 className="px-2.5 py-1.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 hover:border-emerald-500 text-slate-700 dark:text-slate-200 text-xs font-bold flex items-center gap-1 transition-colors whitespace-nowrap shrink-0"
-                title="فتح رابط الويب الرسمي في تبويب جديد"
+                title={t('فتح رابط الويب الرسمي في تبويب جديد', 'Open official web link in a new tab')}
               >
                 <ExternalLink className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400" />
-                <span>فتح كويب</span>
+                <span>{t('فتح كويب', 'Open Web')}</span>
               </a>
 
               <a
@@ -1736,10 +1682,10 @@ export const LoginView: React.FC<LoginViewProps> = ({
                 target="_blank"
                 rel="noopener noreferrer"
                 className="px-2.5 py-1.5 rounded-xl border border-emerald-200 dark:border-emerald-800 bg-emerald-50 dark:bg-emerald-950/40 hover:bg-emerald-100 dark:hover:bg-emerald-900/50 text-emerald-800 dark:text-emerald-300 text-xs font-bold flex items-center gap-1 transition-colors whitespace-nowrap shrink-0"
-                title="إرسال رابط الويب الرسمي عبر واتساب"
+                title={t('إرسال رابط الويب الرسمي عبر واتساب', 'Share web link via WhatsApp')}
               >
                 <MessageCircle className="w-3.5 h-3.5" />
-                <span>واتساب</span>
+                <span>{t('واتساب', 'WhatsApp')}</span>
               </a>
             </div>
           </div>
@@ -1771,7 +1717,7 @@ export const LoginView: React.FC<LoginViewProps> = ({
               }`}
             >
               <LogIn className="w-4 h-4 text-emerald-600 dark:text-emerald-400" />
-              <span>تسجيل الدخول</span>
+              <span>{t('تسجيل الدخول', 'Sign In')}</span>
             </button>
             <button
               type="button"
@@ -1786,7 +1732,7 @@ export const LoginView: React.FC<LoginViewProps> = ({
               }`}
             >
               <UserPlus className="w-4 h-4 text-emerald-600 dark:text-emerald-400" />
-              <span>إنشاء موظف جديد</span>
+              <span>{t('إنشاء موظف جديد', 'Create Account')}</span>
             </button>
           </div>
         ) : (
@@ -1804,15 +1750,21 @@ export const LoginView: React.FC<LoginViewProps> = ({
                 <div>
                   <h2 className="text-sm font-black text-slate-900 dark:text-white">
                     {otpChannel === 'email'
-                      ? 'استعادة الرقم السري عبر البريد الإلكتروني'
+                      ? t('استعادة الرقم السري عبر البريد الإلكتروني', 'Reset PIN via Email')
                       : otpChannel === 'whatsapp'
-                      ? 'استعادة الرقم السري عبر واتساب'
-                      : 'استعادة الرقم السري عبر رسالة SMS'}
+                      ? t('استعادة الرقم السري عبر واتساب', 'Reset PIN via WhatsApp')
+                      : t('استعادة الرقم السري عبر رسالة SMS', 'Reset PIN via SMS')}
                   </h2>
                   <p className="text-[11px] text-slate-500 dark:text-slate-400">
                     {otpChannel === 'email'
-                      ? 'مطابقة الرقم المدني والبريد الإلكتروني · رمز تحقق (OTP) · حفظ ودخول فوري'
-                      : 'مطابقة الرقم المدني ورقم الهاتف · رمز تحقق (OTP) · حفظ ودخول فوري'}
+                      ? t(
+                          'مطابقة الرقم المدني والبريد الإلكتروني · رمز تحقق (OTP) · حفظ ودخول فوري',
+                          'Verify Civil ID & email · One-time code (OTP) · Instant sign-in'
+                        )
+                      : t(
+                          'مطابقة الرقم المدني ورقم الهاتف · رمز تحقق (OTP) · حفظ ودخول فوري',
+                          'Verify Civil ID & phone · One-time code (OTP) · Instant sign-in'
+                        )}
                   </p>
                 </div>
               </div>
@@ -1827,8 +1779,8 @@ export const LoginView: React.FC<LoginViewProps> = ({
                 }}
                 className="text-xs font-bold text-slate-500 hover:text-slate-800 dark:hover:text-slate-200 flex items-center gap-1 cursor-pointer transition-colors whitespace-nowrap shrink-0"
               >
-                <ArrowRight className="w-3.5 h-3.5" />
-                <span>العودة للدخول</span>
+                <ArrowRight className={`w-3.5 h-3.5 ${isEn ? 'rotate-180' : ''}`} />
+                <span>{t('العودة للدخول', 'Back to Sign In')}</span>
               </button>
             </div>
 
@@ -2013,15 +1965,6 @@ export const LoginView: React.FC<LoginViewProps> = ({
                       ? 'جارٍ التحقق عبر حساب Apple...'
                       : 'المتابعة عبر حساب Apple'}
                   </span>
-                </button>
-
-                {/* Instant Guest / Demo Preview Mode (No personal Civil ID required) */}
-                <button
-                  type="button"
-                  onClick={handleGuestDemoLogin}
-                  className="w-full py-2 px-4 rounded-xl border border-emerald-300 dark:border-emerald-800 bg-emerald-50/70 hover:bg-emerald-100/70 dark:bg-emerald-950/30 dark:hover:bg-emerald-900/40 text-emerald-800 dark:text-emerald-300 font-bold text-xs flex items-center justify-center gap-2 transition-all cursor-pointer"
-                >
-                  <span>تجربة التطبيق الآن (دخول معاينة بدون حساب)</span>
                 </button>
 
                 {/* Inline Civil ID Link Card when Google Identity is Not Yet Linked */}

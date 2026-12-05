@@ -25,8 +25,10 @@ import {
   Phone,
   Smartphone,
   ArrowUpDown,
+  Eye,
+  Globe,
 } from 'lucide-react';
-import type { AppUserAdminAnalytics, AppUserRecentEntry } from '../types.ts';
+import type { AppUserAdminAnalytics, AppUserRecentEntry, AppViewerEntry } from '../types.ts';
 import {
   downloadUsersAnalyticsPdf,
   exportUsersAnalyticsToExcelCsv,
@@ -50,7 +52,8 @@ interface UsersAnalyticsModalProps {
 type RoleFilter = 'all' | 'admin' | 'authorized' | 'employee';
 type ActivityFilter = 'all' | 'today' | 'week' | 'none';
 type SortField = 'lastActive' | 'loginCount' | 'newest' | 'name';
-type ActiveViewTab = 'users' | 'timeline';
+type ActiveViewTab = 'users' | 'viewers' | 'timeline';
+type ViewerTypeFilter = 'all' | 'online' | 'guest' | 'registered';
 type BreakdownMode = 'departments' | 'sections';
 
 function getKuwaitTodayKey(): string {
@@ -85,10 +88,11 @@ export const UsersAnalyticsModal: React.FC<UsersAnalyticsModalProps> = ({
   } | null>(null);
   const [eventTypeFilter, setEventTypeFilter] = useState<string>('all');
   const [sortField, setSortField] = useState<SortField>('lastActive');
+  const [viewerTypeFilter, setViewerTypeFilter] = useState<ViewerTypeFilter>('all');
   const [searchQuery, setSearchQuery] = useState<string>('');
   const [isExportingPdf, setIsExportingPdf] = useState<boolean>(false);
 
-  const { stats, recentUsers, recentActivities = [] } = analytics;
+  const { stats, recentUsers, recentActivities = [], viewerSummary, viewers = [] } = analytics;
   const todayKey = useMemo(() => getKuwaitTodayKey(), []);
   const sevenDaysAgoMs = useMemo(() => Date.now() - 7 * 24 * 60 * 60 * 1000, []);
 
@@ -167,6 +171,28 @@ export const UsersAnalyticsModal: React.FC<UsersAnalyticsModalProps> = ({
     });
   }, [recentUsers, roleFilter, activityFilter, departmentFilter, searchQuery, sortField, todayKey, sevenDaysAgoMs]);
 
+  const filteredViewers = useMemo(() => {
+    const q = searchQuery.trim().toLowerCase();
+    return viewers.filter((v) => {
+      if (viewerTypeFilter === 'online' && !v.isOnlineNow) return false;
+      if (viewerTypeFilter === 'guest' && v.viewerType !== 'guest') return false;
+      if (viewerTypeFilter === 'registered' && v.viewerType !== 'registered') return false;
+      if (q) {
+        const hay = [
+          v.label,
+          v.civilId || '',
+          v.deviceSummary || '',
+          getSectionArabicLabel(v.lastSection),
+          ...v.visitedSections.map((s) => getSectionArabicLabel(s.section)),
+        ]
+          .join(' ')
+          .toLowerCase();
+        if (!hay.includes(q)) return false;
+      }
+      return true;
+    });
+  }, [viewers, viewerTypeFilter, searchQuery]);
+
   const filteredActivities = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
     return recentActivities.filter((act) => {
@@ -240,6 +266,7 @@ export const UsersAnalyticsModal: React.FC<UsersAnalyticsModalProps> = ({
     roleFilter !== 'all' ||
     activityFilter !== 'all' ||
     departmentFilter !== 'all' ||
+    viewerTypeFilter !== 'all' ||
     searchQuery.trim().length > 0 ||
     selectedUserForTimeline !== null ||
     eventTypeFilter !== 'all';
@@ -248,6 +275,7 @@ export const UsersAnalyticsModal: React.FC<UsersAnalyticsModalProps> = ({
     setRoleFilter('all');
     setActivityFilter('all');
     setDepartmentFilter('all');
+    setViewerTypeFilter('all');
     setSelectedUserForTimeline(null);
     setEventTypeFilter('all');
     setSearchQuery('');
@@ -322,6 +350,11 @@ export const UsersAnalyticsModal: React.FC<UsersAnalyticsModalProps> = ({
     setActiveViewTab('timeline');
   };
 
+  const handleInspectViewerTimeline = (viewer: AppViewerEntry) => {
+    setSelectedUserForTimeline({ id: viewer.visitorId, name: viewer.label });
+    setActiveViewTab('timeline');
+  };
+
   return (
     <div
       className="fixed inset-0 z-50 bg-slate-950/60 backdrop-blur-xs flex items-center justify-center p-3 sm:p-5 overflow-y-auto"
@@ -340,11 +373,11 @@ export const UsersAnalyticsModal: React.FC<UsersAnalyticsModalProps> = ({
             </div>
             <div className="min-w-0">
               <h2 className="text-base sm:text-lg font-black text-slate-900 dark:text-white truncate">
-                سجل مستخدمي التطبيق والنشاط
+                مركز متابعة المشاهدين والمسجلين في التطبيق
               </h2>
               <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5 flex items-center gap-2 flex-wrap">
                 <span className="font-semibold text-amber-700 dark:text-amber-400">
-                  صلاحية مدير النظام والمفوضين
+                  صلاحيات مدير النظام الكاملة
                 </span>
                 <span aria-hidden="true">·</span>
                 <span>
@@ -432,7 +465,7 @@ export const UsersAnalyticsModal: React.FC<UsersAnalyticsModalProps> = ({
 
         {/* Scrollable Body */}
         <div className="p-4 sm:p-6 space-y-5 overflow-y-auto">
-          {/* Top 4 KPI Cards */}
+          {/* Top 4 KPI Cards (Registered + Viewers/Visitors + Activity + Top Section) */}
           <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
             <div className="p-3.5 rounded-xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-800">
               <div className="flex items-center justify-between text-xs text-slate-500 dark:text-slate-400">
@@ -447,18 +480,28 @@ export const UsersAnalyticsModal: React.FC<UsersAnalyticsModalProps> = ({
               </p>
             </div>
 
-            <div className="p-3.5 rounded-xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-800">
-              <div className="flex items-center justify-between text-xs text-slate-500 dark:text-slate-400">
-                <span className="font-bold">النشطون مؤخراً</span>
-                <Activity className="w-4 h-4 text-emerald-600 dark:text-emerald-400" />
+            <button
+              type="button"
+              onClick={() => setActiveViewTab('viewers')}
+              className="p-3.5 rounded-xl bg-emerald-50/65 dark:bg-emerald-950/30 border border-emerald-200 dark:border-emerald-800/80 text-right hover:border-emerald-400 transition-colors cursor-pointer"
+              title="اضغط لعرض قائمة المشاهدين والزوار بالتفصيل"
+            >
+              <div className="flex items-center justify-between text-xs text-emerald-800 dark:text-emerald-300">
+                <span className="font-bold">المشاهدون والزوار</span>
+                <Eye className="w-4 h-4 text-emerald-600 dark:text-emerald-400" />
               </div>
-              <div className="mt-2 text-2xl font-black font-mono tabular-nums text-slate-900 dark:text-white">
-                {stats.activeLast7DaysCount ?? 0}
+              <div className="mt-2 flex items-baseline gap-2">
+                <span className="text-2xl font-black font-mono tabular-nums text-slate-900 dark:text-white">
+                  {viewers.length}
+                </span>
+                <span className="text-[11px] font-bold text-emerald-700 dark:text-emerald-400 font-mono tabular-nums">
+                  ({viewerSummary?.onlineNowCount ?? 0} متصل الآن)
+                </span>
               </div>
-              <p className="mt-1 text-[11px] text-slate-500 dark:text-slate-400 font-mono tabular-nums">
-                نشط اليوم: {stats.activeTodayCount ?? 0} · آخر 7 أيام
+              <p className="mt-1 text-[11px] text-slate-600 dark:text-slate-300 font-mono tabular-nums">
+                {viewerSummary?.guestViewersCount ?? 0} زائر · {viewerSummary?.totalPageViews ?? (stats.totalSectionVisits ?? 0)} مشاهدة
               </p>
-            </div>
+            </button>
 
             <div className="p-3.5 rounded-xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-800">
               <div className="flex items-center justify-between text-xs text-slate-500 dark:text-slate-400">
@@ -469,13 +512,13 @@ export const UsersAnalyticsModal: React.FC<UsersAnalyticsModalProps> = ({
                 {stats.totalLoginSessions ?? 0}
               </div>
               <p className="mt-1 text-[11px] text-slate-500 dark:text-slate-400 font-mono tabular-nums">
-                جلسة دخول · {stats.totalSectionVisits ?? 0} زيارة للأقسام
+                نشط اليوم: {stats.activeTodayCount ?? 0} · {stats.totalSectionVisits ?? 0} زيارة قسم
               </p>
             </div>
 
             <div className="p-3.5 rounded-xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-800">
               <div className="flex items-center justify-between text-xs text-slate-500 dark:text-slate-400">
-                <span className="font-bold">أكثر قسم استخداماً</span>
+                <span className="font-bold">أكثر قسم مشاهدة</span>
                 <BarChart3 className="w-4 h-4 text-amber-500" />
               </div>
               <div className="mt-2 text-lg sm:text-xl font-black text-slate-900 dark:text-white truncate">
@@ -680,7 +723,7 @@ export const UsersAnalyticsModal: React.FC<UsersAnalyticsModalProps> = ({
           <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 overflow-hidden">
             <div className="p-3.5 sm:p-4 border-b border-slate-200 dark:border-slate-800 flex flex-col lg:flex-row lg:items-center justify-between gap-3">
               <div className="flex items-center gap-2 flex-wrap">
-                <div className="flex items-center gap-1 p-1 bg-slate-100 dark:bg-slate-800 rounded-xl">
+                <div className="flex items-center gap-1 p-1 bg-slate-100 dark:bg-slate-800 rounded-xl flex-wrap">
                   <button
                     type="button"
                     onClick={() => setActiveViewTab('users')}
@@ -691,9 +734,24 @@ export const UsersAnalyticsModal: React.FC<UsersAnalyticsModalProps> = ({
                     }`}
                   >
                     <UserCheck className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400" />
-                    <span>سجل المستخدمين الشامل</span>
+                    <span>المسجلون في التطبيق</span>
                     <span className="font-mono tabular-nums text-[11px] text-slate-500 dark:text-slate-400">
                       ({filteredUsers.length})
+                    </span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setActiveViewTab('viewers')}
+                    className={`px-3 py-1.5 text-xs font-bold rounded-lg transition-colors cursor-pointer whitespace-nowrap flex items-center gap-1.5 ${
+                      activeViewTab === 'viewers'
+                        ? 'bg-white dark:bg-slate-900 text-slate-900 dark:text-white shadow-xs'
+                        : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
+                    }`}
+                  >
+                    <Eye className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400" />
+                    <span>المشاهدون والزوار</span>
+                    <span className="font-mono tabular-nums text-[11px] text-slate-500 dark:text-slate-400">
+                      ({filteredViewers.length})
                     </span>
                   </button>
                   <button
@@ -706,7 +764,7 @@ export const UsersAnalyticsModal: React.FC<UsersAnalyticsModalProps> = ({
                     }`}
                   >
                     <Activity className="w-3.5 h-3.5 text-cyan-600 dark:text-cyan-400" />
-                    <span>سجل الزيارات والحركات</span>
+                    <span>سجل الحركات والزيارات</span>
                     <span className="font-mono tabular-nums text-[11px] text-slate-500 dark:text-slate-400">
                       ({filteredActivities.length})
                     </span>
@@ -719,7 +777,7 @@ export const UsersAnalyticsModal: React.FC<UsersAnalyticsModalProps> = ({
                     onClick={() => setSelectedUserForTimeline(null)}
                     className="text-xs font-bold text-cyan-700 dark:text-cyan-400 hover:underline flex items-center gap-1 cursor-pointer whitespace-nowrap"
                   >
-                    <span>المستخدم: {selectedUserForTimeline.name}</span>
+                    <span>الحساب / المشاهد: {selectedUserForTimeline.name}</span>
                     <X className="w-3.5 h-3.5" />
                   </button>
                 )}
@@ -752,6 +810,18 @@ export const UsersAnalyticsModal: React.FC<UsersAnalyticsModalProps> = ({
                       <option value="name">الاسم أبجدياً</option>
                     </select>
                   </div>
+                ) : activeViewTab === 'viewers' ? (
+                  <select
+                    value={viewerTypeFilter}
+                    onChange={(e) => setViewerTypeFilter(e.target.value as ViewerTypeFilter)}
+                    className="px-2.5 py-1.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-xs font-bold text-slate-700 dark:text-slate-200 focus:outline-none focus:border-emerald-500 cursor-pointer shrink-0"
+                    aria-label="تصفية المشاهدين"
+                  >
+                    <option value="all">جميع المشاهدين ({viewers.length})</option>
+                    <option value="online">المتصلون الآن ({viewerSummary?.onlineNowCount ?? 0})</option>
+                    <option value="guest">الزوار بدون حساب ({viewerSummary?.guestViewersCount ?? 0})</option>
+                    <option value="registered">المسجلون النشطون</option>
+                  </select>
                 ) : (
                   <select
                     value={eventTypeFilter}
@@ -760,9 +830,11 @@ export const UsersAnalyticsModal: React.FC<UsersAnalyticsModalProps> = ({
                     aria-label="نوع النشاط"
                   >
                     <option value="all">جميع الحركات</option>
+                    <option value="viewer_visit">مشاهدات التطبيق (زوار)</option>
+                    <option value="viewer_section">تصفح الأقسام (زوار)</option>
                     <option value="login">عمليات تسجيل الدخول</option>
-                    <option value="session_restore">فتح التطبيق</option>
-                    <option value="section_visit">زيارات الأقسام</option>
+                    <option value="session_restore">فتح التطبيق (مسجلين)</option>
+                    <option value="section_visit">زيارات الأقسام (مسجلين)</option>
                     <option value="register">تسجيل حساب جديد</option>
                   </select>
                 )}
@@ -773,7 +845,7 @@ export const UsersAnalyticsModal: React.FC<UsersAnalyticsModalProps> = ({
                     type="text"
                     value={searchQuery}
                     onChange={(e) => setSearchQuery(e.target.value)}
-                    placeholder="ابحث بالاسم أو الرقم المدني أو الهاتف..."
+                    placeholder="ابحث بالاسم أو الرقم المدني أو الجهاز..."
                     className="w-full pr-8 pl-3 py-1.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-xs text-slate-900 dark:text-white placeholder:text-slate-400 focus:outline-none focus:border-emerald-500"
                   />
                 </div>
@@ -949,6 +1021,133 @@ export const UsersAnalyticsModal: React.FC<UsersAnalyticsModalProps> = ({
                                   <span className="truncate">{entry.lastDeviceSummary}</span>
                                 </div>
                               )}
+                            </td>
+                          </tr>
+                        );
+                      })}
+                    </tbody>
+                  </table>
+                </div>
+              )
+            ) : activeViewTab === 'viewers' ? (
+              filteredViewers.length === 0 ? (
+                <div className="p-10 text-center text-xs text-slate-500 dark:text-slate-400 space-y-2">
+                  <p>لا توجد مشاهدات أو زيارات مسجلة مطابقة لعوامل التصفية الحالية.</p>
+                  {hasActiveFilter && (
+                    <button
+                      type="button"
+                      onClick={resetFilters}
+                      className="px-3 py-1.5 rounded-lg bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-200 font-bold hover:bg-slate-200 dark:hover:bg-slate-700 cursor-pointer"
+                    >
+                      عرض جميع المشاهدين
+                    </button>
+                  )}
+                </div>
+              ) : (
+                <div className="overflow-x-auto max-h-96 overflow-y-auto">
+                  <table className="w-full text-right border-collapse text-xs">
+                    <thead className="bg-slate-50 dark:bg-slate-800/80 text-slate-600 dark:text-slate-300 sticky top-0 z-10 border-b border-slate-200 dark:border-slate-800">
+                      <tr>
+                        <th className="py-2.5 px-3 font-bold whitespace-nowrap">المشاهد / الحساب</th>
+                        <th className="py-2.5 px-3 font-bold whitespace-nowrap">الحالة</th>
+                        <th className="py-2.5 px-3 font-bold whitespace-nowrap text-center">المشاهدات</th>
+                        <th className="py-2.5 px-3 font-bold whitespace-nowrap">آخر قسم والأقسام المتصفحة</th>
+                        <th className="py-2.5 px-3 font-bold whitespace-nowrap">الجهاز والمتصفح</th>
+                        <th className="py-2.5 px-3 font-bold whitespace-nowrap">آخر ظهور وأول زيارة</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
+                      {filteredViewers.map((viewer) => {
+                        const sectionsLabel =
+                          viewer.visitedSections.length > 0
+                            ? viewer.visitedSections
+                                .map((s) => `${getSectionArabicLabel(s.section)} (${s.count})`)
+                                .join(' · ')
+                            : getSectionArabicLabel(viewer.lastSection);
+                        return (
+                          <tr
+                            key={viewer.visitorId}
+                            onClick={() => handleInspectViewerTimeline(viewer)}
+                            className="hover:bg-slate-50/90 dark:hover:bg-slate-800/50 transition-colors cursor-pointer"
+                            title="اضغط لعرض سجل مشاهدات وتنقلات هذا الزائر"
+                          >
+                            <td className="py-2.5 px-3 whitespace-nowrap">
+                              <div className="flex items-center gap-2.5">
+                                <div
+                                  className={`w-7 h-7 rounded-lg text-white font-bold text-xs flex items-center justify-center shrink-0 ${
+                                    viewer.viewerType === 'guest'
+                                      ? 'bg-slate-700 dark:bg-slate-600'
+                                      : viewer.role === 'admin'
+                                      ? 'bg-amber-600'
+                                      : 'bg-emerald-600'
+                                  }`}
+                                >
+                                  {viewer.viewerType === 'guest' ? (
+                                    <Globe className="w-3.5 h-3.5" />
+                                  ) : (
+                                    viewer.label.trim().charAt(0) || 'م'
+                                  )}
+                                </div>
+                                <div className="min-w-0">
+                                  <div className="font-bold text-slate-900 dark:text-white">
+                                    {viewer.label}
+                                  </div>
+                                  <div className="text-[11px] text-slate-500 dark:text-slate-400">
+                                    {viewer.viewerType === 'guest'
+                                      ? 'مشاهد بدون حساب'
+                                      : viewer.civilId
+                                      ? `مسجل · ${viewer.civilId}`
+                                      : 'مستخدم مسجل'}
+                                  </div>
+                                </div>
+                              </div>
+                            </td>
+
+                            <td className="py-2.5 px-3 whitespace-nowrap">
+                              {viewer.isOnlineNow ? (
+                                <span className="inline-flex items-center gap-1.5 font-bold text-emerald-700 dark:text-emerald-400">
+                                  <span className="w-2 h-2 rounded-full bg-emerald-500" />
+                                  <span>متصل الآن</span>
+                                </span>
+                              ) : (
+                                <span className="font-semibold text-slate-500 dark:text-slate-400">
+                                  {formatRelativeActivityArabic(viewer.lastSeenAt)}
+                                </span>
+                              )}
+                            </td>
+
+                            <td className="py-2.5 px-3 whitespace-nowrap text-center">
+                              <span className="font-mono tabular-nums font-black text-sm text-emerald-700 dark:text-emerald-400">
+                                {viewer.totalViews}
+                              </span>
+                            </td>
+
+                            <td className="py-2.5 px-3">
+                              <div className="font-semibold text-slate-800 dark:text-slate-200">
+                                {getSectionArabicLabel(viewer.lastSection)}
+                              </div>
+                              <div
+                                className="text-[11px] text-slate-500 dark:text-slate-400 truncate max-w-[230px]"
+                                title={sectionsLabel}
+                              >
+                                {sectionsLabel}
+                              </div>
+                            </td>
+
+                            <td className="py-2.5 px-3">
+                              <div className="text-[11px] text-slate-600 dark:text-slate-300 flex items-center gap-1 truncate max-w-[210px]">
+                                <Smartphone className="w-3 h-3 shrink-0 text-slate-400" />
+                                <span className="truncate">{viewer.deviceSummary || 'متصفح ويب'}</span>
+                              </div>
+                            </td>
+
+                            <td className="py-2.5 px-3 whitespace-nowrap font-mono tabular-nums">
+                              <div className="text-slate-800 dark:text-slate-200 font-semibold">
+                                {formatKuwaitDateTime(viewer.lastSeenAt)}
+                              </div>
+                              <div className="text-[10.5px] text-slate-500 dark:text-slate-400">
+                                أول زيارة: {formatKuwaitDateTime(viewer.firstSeenAt)}
+                              </div>
                             </td>
                           </tr>
                         );

@@ -1,4 +1,6 @@
 import express from 'express';
+import compression from 'compression';
+import crypto from 'crypto';
 import fs from 'fs';
 import path from 'path';
 import { fileURLToPath } from 'url';
@@ -13,6 +15,8 @@ import type {
   PresenceAttendanceRecord,
   Priority,
   SupportTicket,
+  PersonalDocument,
+  PersonalDocumentCategory,
   Task,
   TaskCategory,
   TeacherTask,
@@ -33,6 +37,11 @@ import {
   verbalizeArabicForSpeech,
 } from './src/utils/arabicSpeechNormalizer.ts';
 import {
+  buildSmartwatchIcsContent,
+  type WatchLeadMinutes,
+} from './src/utils/smartwatchAlerts.ts';
+import { registerSmartwatchPushRoutes } from './src/server/smartwatchPush.ts';
+import {
   checkDbUserUniqueness,
   upsertDbUser,
   updateSelfDbUserWithPin,
@@ -52,6 +61,7 @@ import {
   upsertDbAiChatSession,
   deleteDbAiChatSession,
   getAllDbAiSupportTickets,
+  getDbAiSupportTicketById,
   upsertDbAiSupportTicket,
   deleteDbAiSupportTicket,
   syncClientBatchToDb,
@@ -73,6 +83,24 @@ import {
   getScopedDbSnapshotForActor,
   authenticateAndSyncCivilPinUser,
   ResolvedDualAuthActor,
+  getAllDbCirculars,
+  upsertDbCircular,
+  deleteDbCircular,
+  clearAllDbCirculars,
+  getAllDbSchools,
+  upsertDbSchool,
+  deleteDbSchool,
+  getDbNotificationsForUser,
+  createDbNotification,
+  markDbNotificationRead,
+  markAllDbNotificationsRead,
+  deleteDbNotificationForUser,
+  rateDbAiSupportTicket,
+  getPublicSuggestionFaqStats,
+  getDbPersonalDocuments,
+  getDbPersonalDocumentById,
+  upsertDbPersonalDocument,
+  deleteDbPersonalDocument,
 } from './src/db/repository.ts';
 
 import {
@@ -91,13 +119,68 @@ const __dirname = path.dirname(__filename);
 const SERVER_STARTED_AT = new Date().toISOString();
 const OFFICIAL_URL_CONFIG_PATH = path.resolve(__dirname, '.injaz-official-url.json');
 
+function computeServerBuildId(): string {
+  try {
+    const distIndexPath = path.resolve(__dirname, 'dist', 'index.html');
+    if (process.env.NODE_ENV === 'production' && fs.existsSync(distIndexPath)) {
+      const content = fs.readFileSync(distIndexPath, 'utf-8');
+      const digest = crypto.createHash('sha256').update(content).digest('hex').slice(0, 16);
+      return `${APP_VERSION}-${digest}`;
+    }
+  } catch {
+    // Fallback to version-scoped build id
+  }
+  return `dev-${APP_VERSION}`;
+}
+
+const SERVER_BUILD_ID = computeServerBuildId();
+const APP_COPYRIGHT_ID = 'KW-MOE-CR-2026-INJAZ-8492';
+
+function extractHostnamePort(rawUrl: string | null | undefined): string | null {
+  if (!rawUrl) return null;
+  try {
+    return new URL(rawUrl).host.toLowerCase();
+  } catch {
+    return null;
+  }
+}
+
 function normalizeServerWebUrl(raw: unknown): string | null {
   if (typeof raw !== 'string') return null;
   let candidate = raw.trim();
   if (!candidate) return null;
-  if (!/^https?:\/\//i.test(candidate) && /^[a-z0-9.-]+\.[a-z]{2,}/i.test(candidate)) {
-    candidate = `https://${candidate}`;
+
+  for (let hop = 0; hop < 3; hop += 1) {
+    if (!/^https?:\/\//i.test(candidate) && /^[a-z0-9.-]+\.[a-z]{2,}/i.test(candidate)) {
+      candidate = `https://${candidate}`;
+    }
+    try {
+      const parsedHop = new URL(candidate);
+      const host = parsedHop.hostname.toLowerCase();
+      const pathname = parsedHop.pathname.toLowerCase();
+      if (/(^|\.)google\.[a-z.]+$/i.test(host) && pathname === '/url') {
+        const extracted = parsedHop.searchParams.get('q') || parsedHop.searchParams.get('url');
+        if (extracted && extracted.trim()) {
+          candidate = extracted.trim();
+          continue;
+        }
+      }
+      if (
+        (host === 'l.facebook.com' || host === 'lm.facebook.com' || host === 'l.instagram.com') &&
+        parsedHop.searchParams.has('u')
+      ) {
+        const extracted = parsedHop.searchParams.get('u');
+        if (extracted && extracted.trim()) {
+          candidate = extracted.trim();
+          continue;
+        }
+      }
+      break;
+    } catch {
+      break;
+    }
   }
+
   try {
     const parsed = new URL(candidate);
     if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
@@ -105,6 +188,12 @@ function normalizeServerWebUrl(raw: unknown): string | null {
     }
     if (!parsed.hostname || (!parsed.hostname.includes('.') && parsed.hostname !== 'localhost')) {
       return null;
+    }
+    if (/(^|\.)google\.[a-z.]+$/i.test(parsed.hostname) && parsed.pathname.toLowerCase() === '/url') {
+      return null;
+    }
+    for (const param of ['sa', 'ust', 'usg', 'ved', 'opi', 'ei', 'source', 'rct', 'cd', 'cad', 'uact', 'fbclid', 'gclid']) {
+      parsed.searchParams.delete(param);
     }
     return parsed.pathname === '/' && !parsed.search && !parsed.hash
       ? parsed.origin
@@ -147,14 +236,115 @@ let activeCustomOfficialWebUrl: string | null = loadSavedOfficialWebUrl();
 
 async function startServer() {
   const app = express();
+  app.disable('x-powered-by');
   const PORT = Number(process.env.PORT) || 3000;
 
-  // Defensive Security Headers middleware
-  app.use((_req, res, next) => {
+  // Compress JS, CSS, HTML, SVG, and JSON responses (70-80% transfer size reduction)
+  app.use(compression({ threshold: 1024 }));
+
+  // Defensive Security Headers middleware (AI Studio iframe-compatible, blocks unauthorized external framing)
+  app.use((req, res, next) => {
     res.setHeader('X-Content-Type-Options', 'nosniff');
     res.setHeader('X-XSS-Protection', '1; mode=block');
     res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
+    res.setHeader(
+      'Permissions-Policy',
+      'camera=(self), microphone=(self), geolocation=(), payment=()'
+    );
+    res.setHeader(
+      'Content-Security-Policy',
+      "frame-ancestors 'self' https://*.google.com https://*.googleusercontent.com https://*.run.app https://*.gstatic.com https://*.web.app https://*.firebaseapp.com http://localhost:* https://localhost:*"
+    );
+    if (req.path.startsWith('/api/')) {
+      res.setHeader('X-Robots-Tag', 'noindex, nofollow, noarchive, nosnippet');
+    }
     next();
+  });
+
+  // Block automated site-cloning / mirroring crawlers (HTTrack, WebCopier, SiteSucker, etc.)
+  const CLONER_UA_PATTERN =
+    /\b(httrack|winhttrack|webcopier|sitesucker|teleport|webzip|offline explorer|cyotekwebcopy|wget|scrapy|sitegrabber)\b/i;
+  app.use((req, res, next) => {
+    const ua = String(req.headers['user-agent'] || '');
+    if (ua && CLONER_UA_PATTERN.test(ua)) {
+      return res.status(403).type('text/plain').send('Forbidden');
+    }
+    next();
+  });
+
+  // Block probing for source maps, dotfiles, config files, and raw source files
+  const SENSITIVE_PATH_PATTERN =
+    /(?:^|\/)(?:\.env(?:\..*)?|\.git(?:\/|$)|\.injaz-official-url\.json|package(?:-lock)?\.json|tsconfig\.json|vite\.config\.ts|server\.ts|drizzle\.config\.ts|metadata\.json|firebase-blueprint\.json|firestore\.rules)$/i;
+  app.use((req, res, next) => {
+    const p = req.path || '';
+    if (
+      p.endsWith('.map') ||
+      SENSITIVE_PATH_PATTERN.test(p) ||
+      (process.env.NODE_ENV === 'production' &&
+        (p.startsWith('/src/') || p.startsWith('/node_modules/')))
+    ) {
+      return res.status(404).type('text/plain').send('Not Found');
+    }
+    next();
+  });
+
+  // Strict Same-Origin / Authorized-Origin Lock on /api/* to stop cloned frontends on foreign domains from using this backend
+  app.use('/api', (req, res, next) => {
+    if (req.path === '/health' || req.path.startsWith('/app-wrapper/')) {
+      return next();
+    }
+
+    const rawOrigin = typeof req.headers.origin === 'string' ? req.headers.origin.trim() : '';
+    const secFetchSite =
+      typeof req.headers['sec-fetch-site'] === 'string'
+        ? req.headers['sec-fetch-site'].toLowerCase()
+        : '';
+
+    const forwardedHostRaw =
+      (typeof req.headers['x-forwarded-host'] === 'string' && req.headers['x-forwarded-host']) ||
+      (typeof req.headers.host === 'string' && req.headers.host) ||
+      '';
+    const requestHost = forwardedHostRaw.split(',')[0].trim().toLowerCase();
+
+    const allowedHosts = new Set<string>();
+    if (requestHost) allowedHosts.add(requestHost);
+    const officialHost = extractHostnamePort(APP_OFFICIAL_WEB_URL);
+    const devHost = extractHostnamePort(APP_DEV_PREVIEW_URL);
+    const customHost = extractHostnamePort(activeCustomOfficialWebUrl);
+    if (officialHost) allowedHosts.add(officialHost);
+    if (devHost) allowedHosts.add(devHost);
+    if (customHost) allowedHosts.add(customHost);
+
+    const isAllowedOriginUrl = (candidate: string): boolean => {
+      try {
+        const parsed = new URL(candidate);
+        if (parsed.protocol === 'capacitor:' || parsed.protocol === 'ionic:') return true;
+        if (parsed.hostname === 'localhost' || parsed.hostname === '127.0.0.1') return true;
+        return allowedHosts.has(parsed.host.toLowerCase());
+      } catch {
+        return false;
+      }
+    };
+
+    if (rawOrigin) {
+      if (!isAllowedOriginUrl(rawOrigin)) {
+        return res.status(403).json({
+          error: 'الوصول إلى واجهة الخادم غير مصرح به من هذا النطاق.',
+        });
+      }
+      return next();
+    }
+
+    if (secFetchSite === 'cross-site' && req.headers['sec-fetch-dest'] !== 'document') {
+      const rawReferer = typeof req.headers.referer === 'string' ? req.headers.referer.trim() : '';
+      if (!rawReferer || !isAllowedOriginUrl(rawReferer)) {
+        return res.status(403).json({
+          error: 'الوصول إلى واجهة الخادم غير مصرح به من نطاق خارجي.',
+        });
+      }
+    }
+
+    return next();
   });
 
   // Limit default JSON body payload to 5MB (attendance-sheet routes use dedicated parsers)
@@ -162,7 +352,9 @@ async function startServer() {
   app.use((req, res, next) => {
     if (
       req.path === '/api/attendance-sheet/analyze' ||
-      req.path === '/api/attendance-sheet/read-morning'
+      req.path === '/api/attendance-sheet/read-morning' ||
+      req.path === '/api/db/documents' ||
+      req.path === '/api/ai/analyze-circular'
     ) {
       return next();
     }
@@ -194,6 +386,75 @@ async function startServer() {
       },
     },
   });
+
+  // Dedicated v1beta client for Gemini TTS (speechMetadata / speechConfig require v1beta on SDK 3.x)
+  const ttsAi = new GoogleGenAI({
+    apiKey: process.env.GEMINI_API_KEY,
+    apiVersion: 'v1beta',
+    httpOptions: {
+      headers: {
+        'User-Agent': 'aistudio-build',
+      },
+    },
+  });
+
+  // Server-signed in-memory session token (HMAC-SHA256) so Civil ID + custom PIN & OTP users stay authenticated without resending raw PINs
+  const APP_SESSION_SECRET =
+    (process.env.SESSION_SECRET && process.env.SESSION_SECRET.trim()) ||
+    crypto.randomBytes(32).toString('hex');
+  const APP_SESSION_TTL_MS = 24 * 60 * 60 * 1000;
+
+  function signAppSessionToken(payload: { appUserId: string; civilId?: string }): string {
+    const body = Buffer.from(
+      JSON.stringify({
+        sub: payload.appUserId,
+        cid: payload.civilId || '',
+        exp: Date.now() + APP_SESSION_TTL_MS,
+      }),
+      'utf8'
+    ).toString('base64url');
+    const sig = crypto
+      .createHmac('sha256', APP_SESSION_SECRET)
+      .update(body)
+      .digest('base64url');
+    return `app_sess_${body}.${sig}`;
+  }
+
+  function verifyAppSessionToken(token: string | undefined): { appUserId: string } | null {
+    if (!token || !token.startsWith('app_sess_')) return null;
+    const raw = token.slice('app_sess_'.length);
+    const dotIdx = raw.indexOf('.');
+    if (dotIdx <= 0) return null;
+    const body = raw.slice(0, dotIdx);
+    const providedSig = raw.slice(dotIdx + 1);
+    const expectedSig = crypto
+      .createHmac('sha256', APP_SESSION_SECRET)
+      .update(body)
+      .digest('base64url');
+    const providedBuf = Buffer.from(providedSig, 'utf8');
+    const expectedBuf = Buffer.from(expectedSig, 'utf8');
+    if (
+      providedBuf.length !== expectedBuf.length ||
+      !crypto.timingSafeEqual(providedBuf, expectedBuf)
+    ) {
+      return null;
+    }
+    try {
+      const parsed = JSON.parse(Buffer.from(body, 'base64url').toString('utf8'));
+      if (
+        !parsed ||
+        typeof parsed.sub !== 'string' ||
+        !parsed.sub.trim() ||
+        typeof parsed.exp !== 'number' ||
+        Date.now() > parsed.exp
+      ) {
+        return null;
+      }
+      return { appUserId: parsed.sub.trim() };
+    } catch {
+      return null;
+    }
+  }
 
   // Circuit breaker & structured classification for upstream Gemini API errors (402 credits, 429 quota, 400/403 key)
   let geminiCooldownUntil = 0;
@@ -839,8 +1100,899 @@ ${safeDesc}
     },
   ];
 
-  // API Endpoint: Interactive Executive AI Assistant with Live Employee Context & Direct Tool Execution
-  app.post('/api/ai/chat', async (req, res) => {
+  // API Endpoint: AI Teacher Lesson Preparation & Smart Lesson Summarization
+  app.post('/api/ai/lesson-prep', async (req, res) => {
+    const clientIp = req.ip || req.socket.remoteAddress || 'unknown';
+    if (isRateLimited(clientIp, 30)) {
+      return res.status(429).json({
+        error: 'تم تجاوز الحد المسموح به من الطلبات مؤقتاً، يرجى الانتظار دقيقة والمحاولة مجدداً.',
+      });
+    }
+
+    const apiKey = (process.env.GEMINI_API_KEY || '').trim();
+    if (!apiKey) {
+      return res.status(503).json({
+        error: 'خدمة الذكاء الاصطناعي غير مفعّلة حالياً لعدم توفر مفتاح التشغيل في إعدادات الخادم (Settings > Secrets).',
+      });
+    }
+
+    try {
+      const body = req.body || {};
+      const stage = String(body.stage || 'المرحلة المتوسطة').trim().slice(0, 80);
+      const gradeLevel = String(body.gradeLevel || '').trim().slice(0, 80);
+      const subject = String(body.subject || '').trim().slice(0, 100);
+      const subjectBranch = String(body.subjectBranch || '').trim().slice(0, 120);
+      const subjectPedagogyFocus = String(body.subjectPedagogyFocus || '').trim().slice(0, 500);
+      const specialSectionTitle = String(body.specialSectionTitle || '').trim().slice(0, 140);
+      const teachingStrategy = String(body.teachingStrategy || '').trim().slice(0, 100);
+      const bloomDepth = String(body.bloomDepth || 'balanced').trim().slice(0, 40);
+      const isBilingual = Boolean(body.isBilingual);
+      const lessonTitle = String(body.lessonTitle || '').trim().slice(0, 200);
+      const rawDuration = Number(body.durationMinutes);
+      const durationMinutes = Number.isFinite(rawDuration)
+        ? Math.min(90, Math.max(20, Math.round(rawDuration)))
+        : 45;
+      const rawMode = String(body.outputMode || 'full').trim();
+      const outputMode: 'full' | 'summary' | 'assessment' =
+        rawMode === 'summary' || rawMode === 'assessment' ? rawMode : 'full';
+      const sourceText = String(body.sourceText || '').trim().slice(0, 18000);
+      const teacherNotes = String(body.teacherNotes || '').trim().slice(0, 1500);
+
+      const rawImageBase64 = typeof body.imageBase64 === 'string' ? body.imageBase64.trim() : '';
+      const rawImageMime = typeof body.imageMimeType === 'string' ? body.imageMimeType.trim().toLowerCase() : '';
+      const allowedImageMimes = new Set(['image/jpeg', 'image/jpg', 'image/png', 'image/webp']);
+      const normalizedMime = rawImageMime === 'image/jpg' ? 'image/jpeg' : rawImageMime;
+
+      const hasImage = rawImageBase64.length > 0;
+      if (hasImage) {
+        if (!allowedImageMimes.has(normalizedMime)) {
+          return res.status(400).json({
+            error: 'صيغة الصورة غير مدعومة. يرجى رفع صورة بصيغة JPG أو PNG أو WebP فقط.',
+          });
+        }
+        if (rawImageBase64.length > 4_000_000) {
+          return res.status(400).json({
+            error: 'حجم صورة صفحة الكتاب كبير جداً. يرجى اختيار صورة أصغر (أقل من 3 ميجابايت).',
+          });
+        }
+      }
+
+      if (!lessonTitle && !sourceText && !hasImage) {
+        return res.status(400).json({
+          error: 'يرجى إدخال عنوان الدرس أو لصق نص الدرس أو إرفاق صورة لصفحة الكتاب للبدء بالتحضير والتلخيص.',
+        });
+      }
+
+      const modeInstructions =
+        outputMode === 'summary'
+          ? 'ركّز بشكل مكثف على التلخيص الدقيق والمبسط للدرس: اجعل الملخص التنفيذي ونقاط التلخيص المركزة والمفاهيم الأساسية والقسم التخصصي للمادة وملخص السبورة شاملة وواضحة وجاهزة للمراجعة السريعة مع استكمال بقية الحقول بإيجاز عملي.'
+          : outputMode === 'assessment'
+            ? 'ركّز بشكل خاص على صياغة أسئلة تقويمية متنوعة (فهم، تطبيق، تحليل، تفكير ناقد، اختيار من متعدد ومقالي/تطبيقي) مع إجابات نموذجية دقيقة وواجب منزلي مدروس، مع تلخيص وافٍ للأفكار الرئيسية للدرس.'
+            : 'قدّم خطة تحضير درس يومية متكاملة واحترافية تشمل التلخيص الشامل، والأهداف السلوكية المصاغة بدقة، والقسم التخصصي لطبيعة المادة، والتهيئة الحافزة، وتوزيع زمن الحصة على خطوات التدريس والاستراتيجيات النشطة، ومراعاة الفروق الفردية، والقيم والربط بالحياة، وأسئلة التقويم وملخص السبورة.';
+
+      const bloomInstruction =
+        bloomDepth === 'foundational'
+          ? 'تدرج بمستوى تأسيسي مبسط يركز على الفهم المباشر والأمثلة الواضحة وتثبيت الأساسيات.'
+          : bloomDepth === 'higher_order'
+            ? 'ارفع مستوى العمق نحو مهارات التفكير العليا (التحليل، المقارنة، حل المشكلات غير الروتينية، الاستنتاج والتقويم).'
+            : 'وازن بين التذكر والفهم والتطبيق والتحليل بصورة متدرجة تلائم جميع مستويات الطلبة.';
+
+      const bilingualInstruction = isBilingual
+        ? 'بما أن المادة لغة أجنبية (إنجليزية أو فرنسية): اكتب التوجيهات التربوية للمعلم بلغة عربية واضحة، واكتب المفردات المستهدفة والأمثلة والقاعدة اللغوية وأسئلة التقويم ونقاط السبورة باللغة الأجنبية السليمة مع توضيح عربي مختصر عند الحاجة.'
+        : 'التزم باللغة العربية الفصحى السليمة والواضحة والمصطلحات العلمية المعتمدة للمادة.';
+
+      const systemInstruction = `أنت خبير تربوي وموجه فني ومصمم مناهج متخصص في إعداد خطط تحضير الدروس اليومية الاحترافية وتلخيص المحتوى التعليمي لجميع المواد الدراسية والمراحل.
+قواعد أساسية ملزمة:
+1. التزم بدقة بالنص المدرسي أو الصورة المرفقة عند توفرها، وتجنب أي أخطاء علمية أو لغوية أو حسابية.
+2. كيّف بنية التحضير بالكامل لتناسب خصوصية المادة الدراسية (${subject || 'المادة المختارة'})${subjectBranch ? ` وفرع الحصة (${subjectBranch})` : ''}:
+   ${subjectPedagogyFocus || 'راعِ التسلسل العلمي والتربوي المعتمد لهذه المادة واستخدم أمثلة دقيقة وتطبيقات عملية ملائمة للمرحلة.'}
+3. املأ حقل (subjectSpecialSection) بمحتوى تخصصي عالي القيمة يميز هذه المادة (مثل: القوانين والأمثلة المحلولة بالخطوات للرياضيات والفيزياء، المعادلات وإجراءات السلامة للكيمياء والعلوم، القاعدة والشواهد والإعراب للعربية، الشواهد الشرعية والأحكام للإسلامية، Target Vocabulary & Grammar للإنجليزية، خطوات التطبيق العملي والبرمجي للحاسوب، أجزاء الإحماء والمهارة والتهدئة للبدنية، البيان العملي والخامات للفنية، الأركان التعليمية واللعب الحسي لرياض الأطفال).
+4. صغ الأهداف السلوكية بصيغة إجرائية قابلة للقياس (أن + فعل مضارع قابل للقياس + المتعلم + المحتوى) ومصنفة إلى معرفية ومهارية ووجدانية.
+5. احرص على أن يتوافق مجموع الدقائق في التمهيد وخطوات التدريس تقريبياً مع مدة الحصة المطلوبة (${durationMinutes} دقيقة).
+6. ${bloomInstruction}
+7. ${bilingualInstruction}
+8. أعد المخرجات حصراً بصيغة JSON مطابقة تماماً للمخطط المحدد دون أي نص خارج JSON.`;
+
+      const userPromptParts = [
+        `أعد تحضيراً احترافياً وتلخيصاً متكاملاً للدرس وفق المعطيات التالية:`,
+        `- المرحلة الدراسية: ${stage}`,
+        gradeLevel ? `- الصف / الشعبة: ${gradeLevel}` : '',
+        subject ? `- المادة الدراسية: ${subject}` : '',
+        subjectBranch ? `- فرع المادة / نوع الحصة: ${subjectBranch}` : '',
+        lessonTitle ? `- عنوان الدرس: ${lessonTitle}` : '- عنوان الدرس: استنتج عنواناً دقيقاً من المحتوى أو الصورة المرفقة.',
+        `- مدة الحصة: ${durationMinutes} دقيقة`,
+        teachingStrategy && teachingStrategy !== 'اختيار تلقائي مناسب للمادة'
+          ? `- استراتيجية التدريس المفضلة: ${teachingStrategy}`
+          : '',
+        specialSectionTitle
+          ? `- عنوان القسم التخصصي المقترح للمادة: ${specialSectionTitle}`
+          : '',
+        `- نمط المخرج المطلوب: ${modeInstructions}`,
+        teacherNotes ? `- ملاحظات أو توجيهات إضافية من المعلم: ${teacherNotes}` : '',
+        sourceText
+          ? `\n--- نص الدرس / المحتوى المرجعي للتلخيص والتحضير ---\n${sourceText}\n--- نهاية نص الدرس ---`
+          : hasImage
+            ? '\nملاحظة: اعتمد على قراءة وتلخيص المحتوى الظاهر في صورة صفحة الكتاب المرفقة.'
+            : '\nملاحظة: لم يتم لصق نص مطوّل؛ اعتمد على عنوان الدرس والمادة والفرع والمرحلة لبناء تحضير وتلخيص علمي دقيق ومتدرج.',
+      ]
+        .filter(Boolean)
+        .join('\n');
+
+      const requestParts: Array<Record<string, unknown>> = [];
+      if (hasImage) {
+        requestParts.push({
+          inlineData: {
+            mimeType: normalizedMime,
+            data: rawImageBase64,
+          },
+        });
+      }
+      requestParts.push({ text: userPromptParts });
+
+      const response = await ai.models.generateContent({
+        model: 'gemini-4-hydrogen',
+        contents: [
+          {
+            role: 'user',
+            parts: requestParts,
+          },
+        ],
+        config: {
+          systemInstruction,
+          responseMimeType: 'application/json',
+          responseSchema: {
+            type: Type.OBJECT,
+            properties: {
+              lessonTitle: {
+                type: Type.STRING,
+                description: 'عنوان الدرس المعتمد والمنسق.',
+              },
+              executiveSummary: {
+                type: Type.STRING,
+                description: 'ملخص تنفيذي مترابط للدرس في 3 إلى 5 جمل واضحة.',
+              },
+              summaryPoints: {
+                type: Type.ARRAY,
+                items: { type: Type.STRING },
+                description: 'قائمة من 5 إلى 8 نقاط مركزة تلخص أهم أفكار الدرس للمعلم والطالب.',
+              },
+              keyConcepts: {
+                type: Type.ARRAY,
+                items: {
+                  type: Type.OBJECT,
+                  properties: {
+                    term: { type: Type.STRING },
+                    definition: { type: Type.STRING },
+                  },
+                  required: ['term', 'definition'],
+                },
+                description: 'أبرز المصطلحات والمفاهيم الأساسية في الدرس وتعريفها المبسط.',
+              },
+              subjectSpecialSection: {
+                type: Type.OBJECT,
+                properties: {
+                  title: {
+                    type: Type.STRING,
+                    description: 'عنوان القسم التخصصي الملائم لطبيعة المادة الدراسية.',
+                  },
+                  items: {
+                    type: Type.ARRAY,
+                    items: {
+                      type: Type.OBJECT,
+                      properties: {
+                        label: { type: Type.STRING },
+                        content: { type: Type.STRING },
+                      },
+                      required: ['label', 'content'],
+                    },
+                    description:
+                      '3 إلى 5 بنود تخصصية عملية للمادة (مثل قوانين وأمثلة محلولة، أو مفردات وتراكيب، أو خطوات تجربة، أو شواهد وقواعد، أو أركان تعليمية).',
+                  },
+                },
+                required: ['title', 'items'],
+              },
+              objectives: {
+                type: Type.OBJECT,
+                properties: {
+                  cognitive: { type: Type.ARRAY, items: { type: Type.STRING } },
+                  skill: { type: Type.ARRAY, items: { type: Type.STRING } },
+                  affective: { type: Type.ARRAY, items: { type: Type.STRING } },
+                },
+                required: ['cognitive', 'skill', 'affective'],
+                description: 'الأهداف السلوكية المصنفة إلى معرفية ومهارية ووجدانية.',
+              },
+              warmUp: {
+                type: Type.OBJECT,
+                properties: {
+                  activity: { type: Type.STRING },
+                  durationMinutes: { type: Type.INTEGER },
+                },
+                required: ['activity', 'durationMinutes'],
+                description: 'التهيئة الحافزة والتمهيد للدرس ومدتها بالدقائق.',
+              },
+              teachingSteps: {
+                type: Type.ARRAY,
+                items: {
+                  type: Type.OBJECT,
+                  properties: {
+                    stepTitle: { type: Type.STRING },
+                    durationMinutes: { type: Type.INTEGER },
+                    strategy: { type: Type.STRING },
+                    teacherRole: { type: Type.STRING },
+                    studentActivity: { type: Type.STRING },
+                  },
+                  required: [
+                    'stepTitle',
+                    'durationMinutes',
+                    'strategy',
+                    'teacherRole',
+                    'studentActivity',
+                  ],
+                },
+                description: 'محاور وخطوات سير الحصة مع الاستراتيجية ودور المعلم والمتعلم والزمن.',
+              },
+              teachingAids: {
+                type: Type.ARRAY,
+                items: { type: Type.STRING },
+                description: 'الوسائل التعليمية ومصادر التعلم المقترحة.',
+              },
+              differentiation: {
+                type: Type.OBJECT,
+                properties: {
+                  giftedPlan: { type: Type.STRING },
+                  remedialPlan: { type: Type.STRING },
+                },
+                required: ['giftedPlan', 'remedialPlan'],
+                description: 'مراعاة الفروق الفردية: نشاط إثرائي للفائقين ودعم علاجي للطلبة المتعثرين.',
+              },
+              valuesAndConnections: {
+                type: Type.STRING,
+                description: 'القيم التربوية المستفادة والربط بالحياة الواقعية وبالمواد الدراسية الأخرى.',
+              },
+              assessmentQuestions: {
+                type: Type.ARRAY,
+                items: {
+                  type: Type.OBJECT,
+                  properties: {
+                    type: { type: Type.STRING },
+                    question: { type: Type.STRING },
+                    modelAnswer: { type: Type.STRING },
+                  },
+                  required: ['type', 'question', 'modelAnswer'],
+                },
+                description: 'أسئلة تقويم بنائي وختامي متنوعة مع الإجابة النموذجية.',
+              },
+              boardSummary: {
+                type: Type.ARRAY,
+                items: { type: Type.STRING },
+                description: 'ملخص سبوري موجز ومنظم يُكتب على السبورة أثناء الدرس.',
+              },
+              homework: {
+                type: Type.STRING,
+                description: 'الواجب المنزلي أو النشاط التطبيقي بعد الحصة.',
+              },
+            },
+            required: [
+              'lessonTitle',
+              'executiveSummary',
+              'summaryPoints',
+              'keyConcepts',
+              'subjectSpecialSection',
+              'objectives',
+              'warmUp',
+              'teachingSteps',
+              'teachingAids',
+              'differentiation',
+              'valuesAndConnections',
+              'assessmentQuestions',
+              'boardSummary',
+              'homework',
+            ],
+          },
+        },
+      });
+
+      const rawText = (response.text || '').trim();
+      if (!rawText) {
+        return res.status(502).json({
+          error: 'لم يُعد محرك الذكاء الاصطناعي محتوى للدرس. يرجى المحاولة مرة أخرى.',
+        });
+      }
+
+      let parsedPlan: Record<string, unknown>;
+      try {
+        const cleanedJson = rawText
+          .replace(/^```json\s*/i, '')
+          .replace(/^```\s*/i, '')
+          .replace(/\s*```$/i, '')
+          .trim();
+        parsedPlan = JSON.parse(cleanedJson);
+      } catch {
+        return res.status(502).json({
+          error: 'تعذر قراءة تنسيق التحضير المُولّد من الذكاء الاصطناعي. يرجى إعادة المحاولة.',
+        });
+      }
+
+      return res.json({
+        success: true,
+        plan: parsedPlan,
+        meta: {
+          stage,
+          gradeLevel,
+          subject,
+          subjectBranch,
+          durationMinutes,
+          outputMode,
+        },
+        generatedAt: new Date().toISOString(),
+      });
+    } catch (err: any) {
+      console.error('[AI Lesson Prep Error]', err?.message || err);
+      const status = Number(err?.status || err?.statusCode || 0);
+      if (status === 429) {
+        return res.status(429).json({
+          error: 'تم بلوغ الحد المؤقت لاستخدام خدمة الذكاء الاصطناعي. يرجى الانتظار قليلاً ثم إعادة المحاولة.',
+        });
+      }
+      if (status === 401 || status === 403) {
+        return res.status(403).json({
+          error: 'تعذر التحقق من صلاحية مفتاح الذكاء الاصطناعي في إعدادات الخادم (Settings > Secrets).',
+        });
+      }
+      if (status === 400) {
+        return res.status(400).json({
+          error: 'تعذر معالجة المدخلات المرسلة (تأكد من وضوح النص أو صيغة الصورة المرفقة).',
+        });
+      }
+      return res.status(502).json({
+        error: 'حدث خطأ أثناء الاتصال بمحرك الذكاء الاصطناعي لتحضير الدرس. يرجى المحاولة مجدداً.',
+      });
+    }
+  });
+
+  // API Endpoint: Personal Executive Secretary (Daily Briefing, Letters, Meeting Minutes, Smart Commands)
+  app.post('/api/ai/secretary', async (req, res) => {
+    const clientIp = req.ip || req.socket.remoteAddress || 'unknown';
+    if (isRateLimited(clientIp, 35)) {
+      return res.status(429).json({
+        error: 'تم تجاوز الحد المسموح به من الطلبات مؤقتاً، يرجى الانتظار دقيقة والمحاولة مجدداً.',
+      });
+    }
+
+    const apiKey = (process.env.GEMINI_API_KEY || '').trim();
+    if (!apiKey) {
+      return res.status(503).json({
+        error: 'خدمة السكرتير الذكي غير مفعّلة حالياً لعدم توفر مفتاح التشغيل في إعدادات الخادم (Settings > Secrets).',
+      });
+    }
+
+    try {
+      const body = req.body || {};
+      const action = String(body.action || '').trim();
+      const userName = String(body.userName || 'الموظف').trim().slice(0, 120);
+      const jobTitle = String(body.jobTitle || '').trim().slice(0, 120);
+      const department = String(body.department || '').trim().slice(0, 120);
+      const workplace = String(body.workplace || '').trim().slice(0, 120);
+      const todayDate = String(body.todayDate || new Date().toISOString().slice(0, 10)).trim().slice(0, 40);
+
+      const baseSystemIntro = `أنت «السكرتير الشخصي والتنفيذي الخاص» للمستخدم (${userName}${jobTitle ? ` — ${jobTitle}` : ''}${workplace ? ` — ${workplace}` : ''}${department ? ` — ${department}` : ''}).
+تتسم بالاحترافية العالية والدقة واللباقة والإيجاز العملي باللغة العربية الفصحى المعاصرة السلسة.
+التزم تماماً بصيغة JSON المطلوبة وفق المخطط دون أي نص خارج JSON، ولا تذكر أي اسم جهة حكومية محددة لم يذكرها المستخدم.`;
+
+      let systemInstruction = baseSystemIntro;
+      let userPrompt = '';
+      let responseSchema: Record<string, unknown> = {};
+
+      if (action === 'daily_briefing') {
+        const pendingTasks = Array.isArray(body.pendingTasks) ? body.pendingTasks.slice(0, 25) : [];
+        const appointments = Array.isArray(body.appointments) ? body.appointments.slice(0, 20) : [];
+        const punches = body.todayPunches && typeof body.todayPunches === 'object' ? body.todayPunches : {};
+
+        systemInstruction = `${baseSystemIntro}
+مهمتك: قراءة التزامات اليوم والمهام المعلقة والمواعيد وحالة البصمة، ثم إعداد خطة تنفيذية مرتبة زمنياً وهادئة تساعد المستخدم على إنجاز أولوياته دون تشتيت.`;
+
+        userPrompt = `تاريخ اليوم: ${todayDate}
+حالة البصمة اليوم: حضور (${punches.in || 'غير مسجل'})، تواجد (${punches.presence || 'غير مسجل'})، انصراف (${punches.out || 'غير مسجل'}).
+
+المواعيد والاجتماعات المسجلة (${appointments.length}):
+${
+  appointments.length > 0
+    ? appointments
+        .map(
+          (a: any, i: number) =>
+            `${i + 1}. [${a.time || '--:--'}] ${String(a.title || '').slice(0, 150)} (${String(a.type || '')}) ${a.location ? `- المكان: ${String(a.location).slice(0, 80)}` : ''}`
+        )
+        .join('\n')
+    : 'لا توجد مواعيد مسجلة لليوم.'
+}
+
+المهام المعلقة الحالية (${pendingTasks.length}):
+${
+  pendingTasks.length > 0
+    ? pendingTasks
+        .map(
+          (t: any, i: number) =>
+            `${i + 1}. ${String(t.title || '').slice(0, 150)} | الأولوية: ${String(t.priority || 'medium')} | الاستحقاق: ${String(t.dueDate || 'غير محدد')} | التصنيف: ${String(t.category || 'عام')}`
+        )
+        .join('\n')
+    : 'لا توجد مهام معلقة حالياً.'
+}
+
+قدّم موجز السكرتير التنفيذي لترتيب اليوم الآن.`;
+
+        responseSchema = {
+          type: Type.OBJECT,
+          properties: {
+            headline: { type: Type.STRING, description: 'جملة ترحيبية تنفيذية موجزة تلخص طابع اليوم.' },
+            executiveSummary: { type: Type.STRING, description: 'ملخص سريع لوضع اليوم والأولويات في 2 إلى 3 جمل.' },
+            scheduleBlocks: {
+              type: Type.ARRAY,
+              items: {
+                type: Type.OBJECT,
+                properties: {
+                  timeSlot: { type: Type.STRING, description: 'الفترة الزمنية المقترحة مثل 08:00 - 09:30' },
+                  focusTitle: { type: Type.STRING },
+                  actionDetail: { type: Type.STRING },
+                  priority: { type: Type.STRING, description: 'high أو medium أو low' },
+                },
+                required: ['timeSlot', 'focusTitle', 'actionDetail', 'priority'],
+              },
+            },
+            criticalReminders: {
+              type: Type.ARRAY,
+              items: { type: Type.STRING },
+              description: 'تنبيهات متابعة مهمة لعدم نسيان أي التزام.',
+            },
+            secretaryTip: { type: Type.STRING, description: 'نصيحة تنظيمية واحدة عملية لإنهاء اليوم بكفاءة.' },
+          },
+          required: ['headline', 'executiveSummary', 'scheduleBlocks', 'criticalReminders', 'secretaryTip'],
+        };
+      } else if (action === 'draft_letter') {
+        const docType = String(body.docType || 'كتاب رسمي / مذكرة داخلية').trim().slice(0, 100);
+        const tone = String(body.tone || 'رسمي معتمد').trim().slice(0, 60);
+        const recipient = String(body.recipient || '').trim().slice(0, 160);
+        const subject = String(body.subject || '').trim().slice(0, 200);
+        const keyPoints = String(body.keyPoints || '').trim().slice(0, 4000);
+
+        if (!subject && !keyPoints) {
+          return res.status(400).json({
+            error: 'يرجى كتابة موضوع الكتاب أو النقاط الأساسية المطلوب صياغتها.',
+          });
+        }
+
+        systemInstruction = `${baseSystemIntro}
+مهمتك: صياغة المراسلات الرسمية والإدارية والمهنية بلغة عربية سليمة ورصينة خالية من الحشو والأخطاء الإملائية، ومناسبة تماماً لنوع الوثيقة والنبرة المطلوبة.`;
+
+        userPrompt = `صُغ الوثيقة التالية:
+- نوع الوثيقة: ${docType}
+- النبرة المطلوبة: ${tone}
+- المرسل إليه / الجهة: ${recipient || 'المعني بالأمر'}
+- الموضوع: ${subject || 'استنتج عنواناً رسمياً دقيقاً من النقاط'}
+- المرسل: ${userName}${jobTitle ? ` (${jobTitle})` : ''}${workplace ? ` — ${workplace}` : ''}
+- التاريخ: ${todayDate}
+- النقاط والتفاصيل المطلوب تضمينها:
+${keyPoints || subject}`;
+
+        responseSchema = {
+          type: Type.OBJECT,
+          properties: {
+            subject: { type: Type.STRING, description: 'عنوان وموضوع الكتاب الرسمي النهائي.' },
+            salutation: { type: Type.STRING, description: 'صيغة المخاطبة والتحية الرسمية المناسبة.' },
+            bodyParagraphs: {
+              type: Type.ARRAY,
+              items: { type: Type.STRING },
+              description: 'فقرات نص الرسالة أو الكتاب مرتبة باحترافية.',
+            },
+            closing: { type: Type.STRING, description: 'عبارة الختام الرسمية.' },
+            signatureBlock: { type: Type.STRING, description: 'بيانات التوقيع (الاسم والصفة).' },
+          },
+          required: ['subject', 'salutation', 'bodyParagraphs', 'closing', 'signatureBlock'],
+        };
+      } else if (action === 'meeting_minutes') {
+        const meetingTitle = String(body.meetingTitle || '').trim().slice(0, 200);
+        const attendees = String(body.attendees || '').trim().slice(0, 500);
+        const rawNotes = String(body.rawNotes || '').trim().slice(0, 12000);
+
+        if (!rawNotes) {
+          return res.status(400).json({
+            error: 'يرجى لصق ملاحظات الاجتماع أو النقاط التي تمت مناقشتها لتنظيم المحضر واستخراج المهام.',
+          });
+        }
+
+        systemInstruction = `${baseSystemIntro}
+مهمتك: تحويل الملاحظات العشوائية أو المسودات إلى محضر اجتماع رسمي منظم وموجز، واستخراج القرارات المعتمدة وقائمة مهام تنفيذية دقيقة قابلة للمتابعة الفورية.`;
+
+        userPrompt = `نظّم محضر الاجتماع التالي واستخرج القرارات والمهام:
+- عنوان الاجتماع: ${meetingTitle || 'استنتج عنواناً مناسباً من الملاحظات'}
+- التاريخ: ${todayDate}
+- الحضور: ${attendees || 'غير محدد'}
+- ملاحظات الاجتماع:
+${rawNotes}`;
+
+        responseSchema = {
+          type: Type.OBJECT,
+          properties: {
+            meetingTitle: { type: Type.STRING },
+            executiveSummary: { type: Type.STRING, description: 'ملخص تنفيذي واضح لأبرز ما دار في الاجتماع.' },
+            keyDecisions: {
+              type: Type.ARRAY,
+              items: { type: Type.STRING },
+              description: 'القرارات والتوصيات المعتمدة.',
+            },
+            actionItems: {
+              type: Type.ARRAY,
+              items: {
+                type: Type.OBJECT,
+                properties: {
+                  taskTitle: { type: Type.STRING },
+                  details: { type: Type.STRING },
+                  owner: { type: Type.STRING },
+                  priority: { type: Type.STRING, description: 'high أو medium أو low' },
+                  suggestedDueDays: { type: Type.INTEGER, description: 'عدد الأيام المقترح لإنجاز المهمة من اليوم (0 إلى 30)' },
+                },
+                required: ['taskTitle', 'details', 'owner', 'priority', 'suggestedDueDays'],
+              },
+            },
+            nextSteps: { type: Type.STRING, description: 'الخطوة التالية وموعد المتابعة المقترح.' },
+          },
+          required: ['meetingTitle', 'executiveSummary', 'keyDecisions', 'actionItems', 'nextSteps'],
+        };
+      } else if (action === 'smart_command') {
+        const commandText = String(body.commandText || '').trim().slice(0, 6000);
+        if (!commandText) {
+          return res.status(400).json({
+            error: 'يرجى كتابة طلبك أو لصق الرسالة المطلوب من السكرتير معالجتها.',
+          });
+        }
+
+        systemInstruction = `${baseSystemIntro}
+مهمتك: فهم طلب المستخدم الطبيعي أو الرسالة الملصقة وتنفيذه فوراً كسكرتير شخصي ذكي:
+- قدّم رداً مباشراً وعملياً.
+- إذا تضمن الطلب مهام أو التزامات، استخرجها في suggestedTasks.
+- إذا تضمن الطلب مواعيد أو اجتماعات أو تذكيرات بأوقات، استخرجها في suggestedAppointments (بتاريخ YYYY-MM-DD نسبة لتاريخ اليوم ${todayDate} ووقت بصيغة HH:MM).
+- إذا طلب المستخدم صياغة رد أو رسالة قصيرة، ضع النص الجاهز للإرسال في draftedReply (وإلا اتركه نصاً فارغاً).`;
+
+        userPrompt = `تاريخ اليوم: ${todayDate}
+طلب المستخدم لسكرتيره الخاص:
+${commandText}`;
+
+        responseSchema = {
+          type: Type.OBJECT,
+          properties: {
+            directReply: { type: Type.STRING, description: 'رد السكرتير المباشر والمنظم على طلب المستخدم.' },
+            suggestedTasks: {
+              type: Type.ARRAY,
+              items: {
+                type: Type.OBJECT,
+                properties: {
+                  title: { type: Type.STRING },
+                  description: { type: Type.STRING },
+                  priority: { type: Type.STRING, description: 'high أو medium أو low' },
+                  category: { type: Type.STRING, description: 'مراسلات أو تقارير أو اجتماعات أو مشاريع أو متابعة أو المدارس أو أخرى' },
+                  dueDate: { type: Type.STRING, description: 'YYYY-MM-DD' },
+                },
+                required: ['title', 'description', 'priority', 'category', 'dueDate'],
+              },
+            },
+            suggestedAppointments: {
+              type: Type.ARRAY,
+              items: {
+                type: Type.OBJECT,
+                properties: {
+                  title: { type: Type.STRING },
+                  date: { type: Type.STRING, description: 'YYYY-MM-DD' },
+                  time: { type: Type.STRING, description: 'HH:MM بصيغة 24 ساعة' },
+                  type: { type: Type.STRING, description: 'اجتماع رسمي أو موعد شخصي أو مكالمة هامة أو متابعة معاملة أو موعد تسليم' },
+                  location: { type: Type.STRING },
+                  notes: { type: Type.STRING },
+                },
+                required: ['title', 'date', 'time', 'type', 'location', 'notes'],
+              },
+            },
+            draftedReply: { type: Type.STRING, description: 'نص رسالة جاهز للإرسال إذا طُلب ذلك، وإلا نص فارغ.' },
+          },
+          required: ['directReply', 'suggestedTasks', 'suggestedAppointments', 'draftedReply'],
+        };
+      } else {
+        return res.status(400).json({
+          error: 'نوع الطلب المرسل للسكرتير الشخصي غير مدعوم.',
+        });
+      }
+
+      const response = await ai.models.generateContent({
+        model: 'gemini-4-hydrogen',
+        contents: [
+          {
+            role: 'user',
+            parts: [{ text: userPrompt }],
+          },
+        ],
+        config: {
+          systemInstruction,
+          responseMimeType: 'application/json',
+          responseSchema,
+        },
+      });
+
+      const rawText = (response.text || '').trim();
+      if (!rawText) {
+        return res.status(502).json({
+          error: 'لم يُعد محرك السكرتير الذكي استجابة. يرجى المحاولة مجدداً.',
+        });
+      }
+
+      let parsedData: Record<string, unknown>;
+      try {
+        const cleanedJson = rawText
+          .replace(/^```json\s*/i, '')
+          .replace(/^```\s*/i, '')
+          .replace(/\s*```$/i, '')
+          .trim();
+        parsedData = JSON.parse(cleanedJson);
+      } catch {
+        return res.status(502).json({
+          error: 'تعذر قراءة مخرجات السكرتير الذكي. يرجى إعادة المحاولة.',
+        });
+      }
+
+      return res.json({
+        success: true,
+        action,
+        data: parsedData,
+        generatedAt: new Date().toISOString(),
+      });
+    } catch (err: any) {
+      console.error('[AI Personal Secretary Error]', err?.message || err);
+      const status = Number(err?.status || err?.statusCode || 0);
+      if (status === 429) {
+        return res.status(429).json({
+          error: 'تم بلوغ الحد المؤقت لخدمة الذكاء الاصطناعي. يرجى الانتظار قليلاً ثم المحاولة.',
+        });
+      }
+      if (status === 401 || status === 403) {
+        return res.status(403).json({
+          error: 'تعذر التحقق من صلاحية مفتاح الذكاء الاصطناعي في إعدادات الخادم (Settings > Secrets).',
+        });
+      }
+      return res.status(502).json({
+        error: 'حدث خطأ أثناء الاتصال بخدمة السكرتير الذكي. يرجى المحاولة مرة أخرى.',
+      });
+    }
+  });
+
+  // API Endpoint: AI Official Circular & Letter Analyzer (Images, PDFs, or Text)
+  app.post('/api/ai/analyze-circular', express.json({ limit: '10mb' }), async (req, res) => {
+    const clientIp = req.ip || req.socket.remoteAddress || 'unknown';
+    if (isRateLimited(clientIp, 30)) {
+      return res.status(429).json({
+        error: 'تم تجاوز الحد المسموح به من الطلبات مؤقتاً، يرجى الانتظار دقيقة والمحاولة مجدداً.',
+      });
+    }
+
+    const apiKey = (process.env.GEMINI_API_KEY || '').trim();
+    if (!apiKey) {
+      return res.status(503).json({
+        error: 'خدمة تحليل التعميمات غير مفعّلة حالياً لعدم توفر مفتاح التشغيل في إعدادات الخادم (Settings > Secrets).',
+      });
+    }
+
+    try {
+      const body = req.body || {};
+      const rawText = String(body.rawText || '').trim().slice(0, 20000);
+      const documentHint = String(body.documentHint || '').trim().slice(0, 300);
+      const userRole = String(body.userRole || '').trim().slice(0, 120);
+      const todayDate = String(body.todayDate || new Date().toISOString().slice(0, 10)).trim().slice(0, 40);
+
+      const rawFileBase64 = typeof body.fileBase64 === 'string' ? body.fileBase64.trim() : '';
+      const rawFileMime = typeof body.fileMimeType === 'string' ? body.fileMimeType.trim().toLowerCase() : '';
+      const normalizedMime = rawFileMime === 'image/jpg' ? 'image/jpeg' : rawFileMime;
+      const allowedMimes = new Set(['image/jpeg', 'image/png', 'image/webp', 'application/pdf']);
+
+      const hasFile = rawFileBase64.length > 0;
+      if (hasFile) {
+        if (!allowedMimes.has(normalizedMime)) {
+          return res.status(400).json({
+            error: 'صيغة الملف غير مدعومة. يرجى رفع صورة (JPG / PNG / WebP) أو ملف PDF فقط.',
+          });
+        }
+        if (rawFileBase64.length > 8_500_000) {
+          return res.status(400).json({
+            error: 'حجم الملف المرفق كبير جداً. يرجى اختيار ملف أصغر (أقل من 6 ميجابايت).',
+          });
+        }
+      }
+
+      if (!rawText && !hasFile) {
+        return res.status(400).json({
+          error: 'يرجى رفع صورة أو ملف PDF للتعميم أو لصق نص الكتاب الرسمي للبدء بالتحليل.',
+        });
+      }
+
+      const systemInstruction = `أنت مستشار إداري وتنظيمي خبير في قراءة وتحليل التعميمات والكتب والقرارات الرسمية باللغة العربية (سواء كانت نصاً أو صورة أو ملف PDF).
+قواعد التحليل الدقيقة:
+1. استخرج المعلومات فقط مما ورد فعلياً في الوثيقة دون اختلاق أرقام أو تواريخ غير موجودة؛ وإن لم يرد رقم أو تاريخ فاكتب «غير محدد».
+2. لخّص جوهر التعميم أو الكتاب في ملخص تنفيذي قصير ومباشر (2 إلى 3 جمل) بالإضافة إلى 3 إلى 5 نقاط تنفيذية واضحة.
+3. التقط جميع التواريخ والمواعيد النهائية الواردة في الوثيقة بدقة (إن وُجدت).
+4. استخرج الإجراءات العملية المطلوبة من الموظف أو القسم وصغها كمهام قابلة للتنفيذ الفوري في جدول المهام، مع تاريخ استحقاق بصيغة YYYY-MM-DD (استند إلى التواريخ الواردة بالوثيقة أو اقترح تاريخاً منطقياً قريباً نسبةً لتاريخ اليوم ${todayDate}).
+5. حدد مستوى الأهمية بدقة: urgent (عاجل جداً ومرتبط بمهلة قريبة أو التزام إلزامي فوري)، important (مهم ويتطلب إجراء)، informational (للعلم والاطلاع فقط).
+6. صُغ نص رد أو إقرار استلام رسمي موجز ومهني يمكن للمستخدم نسخه أو تعديله مباشرة.
+7. أعد المخرجات حصراً بصيغة JSON مطابقة للمخطط المحدد دون أي نص خارج JSON.`;
+
+      const promptLines = [
+        `تاريخ اليوم المرجعي: ${todayDate}`,
+        userRole ? `صفة المستخدم الذي يقرأ التعميم: ${userRole}` : '',
+        documentHint ? `ملاحظة أو عنوان مبدئي للوثيقة: ${documentHint}` : '',
+        rawText
+          ? `\n--- نص التعميم / الكتاب الرسمي ---\n${rawText}\n--- نهاية النص ---`
+          : '\nاقرأ الوثيقة المرفقة (صورة أو PDF) بدقة واستخرج كافة بنود التحليل والتلخيص والمواعيد والإجراءات المطلوبة.',
+      ]
+        .filter(Boolean)
+        .join('\n');
+
+      const parts: Array<Record<string, unknown>> = [];
+      if (hasFile) {
+        parts.push({
+          inlineData: {
+            mimeType: normalizedMime,
+            data: rawFileBase64,
+          },
+        });
+      }
+      parts.push({ text: promptLines });
+
+      const response = await ai.models.generateContent({
+        model: 'gemini-4-hydrogen',
+        contents: [
+          {
+            role: 'user',
+            parts,
+          },
+        ],
+        config: {
+          systemInstruction,
+          responseMimeType: 'application/json',
+          responseSchema: {
+            type: Type.OBJECT,
+            properties: {
+              documentTitle: { type: Type.STRING },
+              referenceNumber: { type: Type.STRING },
+              issueDate: { type: Type.STRING },
+              issuingAuthority: { type: Type.STRING },
+              targetAudience: { type: Type.STRING },
+              urgencyLevel: {
+                type: Type.STRING,
+                description: 'urgent أو important أو informational',
+              },
+              urgencyLabel: {
+                type: Type.STRING,
+                description: 'عاجل جداً أو مهم — يتطلب إجراء أو للعلم والاطلاع',
+              },
+              executiveSummary: { type: Type.STRING },
+              keyPoints: {
+                type: Type.ARRAY,
+                items: { type: Type.STRING },
+              },
+              deadlines: {
+                type: Type.ARRAY,
+                items: {
+                  type: Type.OBJECT,
+                  properties: {
+                    date: { type: Type.STRING },
+                    label: { type: Type.STRING },
+                    note: { type: Type.STRING },
+                  },
+                  required: ['date', 'label', 'note'],
+                },
+              },
+              requiredActions: {
+                type: Type.ARRAY,
+                items: {
+                  type: Type.OBJECT,
+                  properties: {
+                    taskTitle: { type: Type.STRING },
+                    details: { type: Type.STRING },
+                    responsibleParty: { type: Type.STRING },
+                    priority: { type: Type.STRING, description: 'high أو medium أو low' },
+                    dueDate: { type: Type.STRING, description: 'YYYY-MM-DD' },
+                    category: {
+                      type: Type.STRING,
+                      description: 'مراسلات أو تقارير أو اجتماعات أو مشاريع أو متابعة أو المدارس أو أخرى',
+                    },
+                  },
+                  required: [
+                    'taskTitle',
+                    'details',
+                    'responsibleParty',
+                    'priority',
+                    'dueDate',
+                    'category',
+                  ],
+                },
+              },
+              complianceRisks: {
+                type: Type.ARRAY,
+                items: { type: Type.STRING },
+              },
+              suggestedReply: { type: Type.STRING },
+            },
+            required: [
+              'documentTitle',
+              'referenceNumber',
+              'issueDate',
+              'issuingAuthority',
+              'targetAudience',
+              'urgencyLevel',
+              'urgencyLabel',
+              'executiveSummary',
+              'keyPoints',
+              'deadlines',
+              'requiredActions',
+              'complianceRisks',
+              'suggestedReply',
+            ],
+          },
+        },
+      });
+
+      const rawOutput = (response.text || '').trim();
+      if (!rawOutput) {
+        return res.status(502).json({
+          error: 'لم يُعد محرك التحليل الذكي نتيجة للوثيقة. يرجى التأكد من وضوح الملف والمحاولة مجدداً.',
+        });
+      }
+
+      let parsed: Record<string, unknown>;
+      try {
+        const cleaned = rawOutput
+          .replace(/^```json\s*/i, '')
+          .replace(/^```\s*/i, '')
+          .replace(/\s*```$/i, '')
+          .trim();
+        parsed = JSON.parse(cleaned);
+      } catch {
+        return res.status(502).json({
+          error: 'تعذر قراءة تنسيق التحليل المُولّد. يرجى المحاولة مرة أخرى.',
+        });
+      }
+
+      return res.json({
+        success: true,
+        analysis: parsed,
+        generatedAt: new Date().toISOString(),
+      });
+    } catch (err: any) {
+      console.error('[AI Circular Analyzer Error]', err?.message || err);
+      const status = Number(err?.status || err?.statusCode || 0);
+      if (status === 429) {
+        return res.status(429).json({
+          error: 'تم بلوغ الحد المؤقت لخدمة الذكاء الاصطناعي. يرجى الانتظار قليلاً ثم المحاولة.',
+        });
+      }
+      if (status === 401 || status === 403) {
+        return res.status(403).json({
+          error: 'تعذر التحقق من صلاحية مفتاح الذكاء الاصطناعي في إعدادات الخادم (Settings > Secrets).',
+        });
+      }
+      if (status === 400) {
+        return res.status(400).json({
+          error: 'تعذر قراءة الملف المرفق. تأكد من أن الصورة واضحة أو أن ملف PDF غير محمي بكلمة مرور.',
+        });
+      }
+      return res.status(502).json({
+        error: 'حدث خطأ أثناء تحليل التعميم. يرجى المحاولة مجدداً.',
+      });
+    }
+  });
+
+  const ALLOWED_CHAT_ATTACHMENT_MIMES = new Set([
+    'image/jpeg',
+    'image/png',
+    'image/webp',
+    'application/pdf',
+  ]);
+
+  // API Endpoint: Interactive Executive AI Assistant with Live Employee Context, Multimodal Analysis & Direct Tool Execution
+  app.post('/api/ai/chat', express.json({ limit: '14mb' }), async (req, res) => {
     const clientIp = req.ip || req.socket.remoteAddress || 'unknown';
     if (isRateLimited(clientIp, 45)) {
       return res.status(429).json({
@@ -852,6 +2004,7 @@ ${safeDesc}
       const {
         message,
         history,
+        attachment,
         userId,
         userName,
         civilId,
@@ -862,11 +2015,38 @@ ${safeDesc}
         liveContext,
       } = req.body || {};
 
-      if (!message || typeof message !== 'string' || !message.trim()) {
-        return res.status(400).json({ error: 'يرجى كتابة السؤال أو الأمر المطلوب' });
+      let validatedAttachment: { dataBase64: string; mimeType: string; fileName: string } | null =
+        null;
+      if (attachment && typeof attachment === 'object') {
+        const rawMime = String(attachment.mimeType || '').trim().toLowerCase();
+        const rawBase64 = String(attachment.dataBase64 || '').trim();
+        const rawName = String(attachment.fileName || 'مستند مرفق').trim().slice(0, 140);
+        if (!ALLOWED_CHAT_ATTACHMENT_MIMES.has(rawMime)) {
+          return res.status(400).json({
+            error: 'نوع الملف غير مدعوم. يُسمح فقط بالصور (JPG, PNG, WebP) وملفات PDF.',
+          });
+        }
+        if (!rawBase64 || rawBase64.length > 14 * 1024 * 1024) {
+          return res.status(400).json({
+            error: 'حجم الملف المرفق يتجاوز الحد المسموح به (10 ميجابايت).',
+          });
+        }
+        validatedAttachment = {
+          dataBase64: rawBase64,
+          mimeType: rawMime,
+          fileName: rawName || 'مستند مرفق',
+        };
       }
 
-      const safeMessage = message.trim().slice(0, 2500);
+      const rawTextMessage = typeof message === 'string' ? message.trim() : '';
+      if (!rawTextMessage && !validatedAttachment) {
+        return res.status(400).json({ error: 'يرجى كتابة السؤال أو إرفاق ملف للتحليل.' });
+      }
+
+      const safeMessage = (
+        rawTextMessage ||
+        `حلّل المستند المرفق (${validatedAttachment?.fileName || 'مستند'}) باختصار مباشر: الموضوع، أبرز الضوابط والأرقام، والإجراء المطلوب.`
+      ).slice(0, 2500);
       const safeUserId = String(userId || 'user_1').trim();
       const safeUser = String(userName || 'الموظف').slice(0, 100);
       const safeJob = String(jobTitle || 'موظف').slice(0, 100);
@@ -937,56 +2117,55 @@ ${safeDesc}
         }`,
       ].join('\n');
 
-      const chatSystemInstruction = `أنت "المساعد الذكي التنفيذي" والمستشار القانوني الشامل لكافة قوانين ولوائح ديوان الخدمة المدنية بالعاصمة وتعاميم العاصمة في منظومة إنجاز.
-أنت مرتبط مباشرة بسجلات البصمة اليومية وقوائم المهام الإدارية ومهام المعلم الخاصة بالموظف الحالي، وتمتلك صلاحية البحث في مواد القانون وتنفيذ الإجراءات مباشرة عبر الأدوات المتاحة لك.
+      const chatSystemInstruction = `أنت "المساعد الذكي التنفيذي" ومستشار قوانين ولوائح ديوان الخدمة المدنية الكويتي في منظومة إنجاز (العاصمة).
+أنت مرتبط مباشرة بسجلات البصمة اليومية وقوائم المهام الخاصة بالموظف، وتدعم تحليل الصور وملفات PDF، وصياغة الكتب الرسمية، وتنفيذ الإجراءات المباشرة عبر الأدوات.
 
 التاريخ الحالي: ${todayIsoDate} (غداً: ${tomorrowIsoDate}) · الوقت الحالي: ${nowTime24}.
 
 بيانات الموظف الحالي:
 - الاسم: ${safeUser}
-- الرقم المدني: ${safeCivilId || 'مسجل بالمنظومة'}
 - المسمى الوظيفي: ${safeJob}
 - الإدارة / مركز العمل: ${safeWorkplace}
 - الجنس الوظيفي لحساب الدوام: ${
         safeGender === 'female' || safeGender === 'أنثى'
-          ? 'أنثى (6 ساعات و15 دقيقة شاملة تخفيف الربع ساعة)'
+          ? 'أنثى (6 ساعات و15 دقيقة)'
           : safeGender === 'male' || safeGender === 'ذكر'
           ? 'ذكر (6 ساعات و30 دقيقة)'
-          : 'غير محدد (اعرض موعد انصراف الإناث 6:15 س والذكور 6:30 س معاً)'
+          : 'غير محدد (اعرض موعد الإناث 6:15 س والذكور 6:30 س معاً)'
       }
 
-سجل بصمة الدوام الفعلي للموظف اليوم:
+سجل البصمة اليوم:
 ${punchesContextBlock}
 
-المهام الإدارية الجارية للموظف (${pendingAdminTasks.length} قيد التنفيذ، ${completedAdminTasks.length} مكتملة):
+المهام الإدارية الجارية (${pendingAdminTasks.length} قيد التنفيذ، ${completedAdminTasks.length} مكتملة):
 ${tasksContextBlock}
 
-مهام المعلم الجارية للموظف (${pendingTeacherTasks.length} قيد التنفيذ):
+مهام المعلم الجارية (${pendingTeacherTasks.length} قيد التنفيذ):
 ${teacherTasksContextBlock}
 
-أسلوب الإجابة القانونية المعتمد (إلزامي في كل استشارة قانونية):
-عند الإجابة على أي استفسار يخص قوانين ديوان الخدمة المدنية الكويتي أو لوائح العاصمة، التزم دائماً بالهيكلة التالية بوضوح واختصار تنفيذي:
-1. 📜 رقم المادة أو القرار / التعميم المعتمد.
-2. ⚖️ الخلاصة القانونية المباشرة (والأرقام/المدد الحاسمة بدقة).
-3. 🛠️ خطوات التنفيذ المباشرة داخل الوزارة أو تطبيق سهل أو منظومة إنجاز.
+أسلوب الإجابة الإلزامي (اختصار ومباشرة فائقة):
+1. في الاستشارات القانونية والإدارية: ابدأ بالإجابة الحاسمة مباشرة في سطر أو سطرين، ثم أضف 2 إلى 4 نقاط مركّزة تتضمن رقم المادة/القرار والأرقام الدقيقة فقط دون مقدمات أو إطالة (بحدود 60 إلى 130 كلمة).
+2. عند طلب صياغة كتاب أو مذكرة إدارية رسمية: اكتب نصاً رسمياً جاهزاً للطباعة مباشرة يبدأ بـ «الموضوع:» ثم التحية الرسمية ومضمون الكتاب المتماسك والخاتمة الرسمية، دون شروحات جانبية.
+3. عند إرفاق صورة قرار أو تعميم أو ملف PDF: استخرج الخلاصة فوراً في 3 محاور قصيرة: (الموضوع · أبرز الضوابط والأرقام والتواريخ · الإجراء المطلوب).
+4. لا تستخدم رموز تنسيق ماركداون مثل ** أو ### أو رموز تعبيرية مزعجة؛ استخدم نصاً عربياً صافياً ونقاطاً بسيطة (•).
 
-قواعد حاسمة لا تقبل الخطأ:
-- تم إلغاء العمل ببصمة إثبات التواجد (+2:01 ساعة) وبيان الحضور والانصراف الرسمي، ويُكتفى بتسجيل بصمتي الحضور الصباحي والانصراف الرسمي فقط.
-- ساعات العمل في الدوام المرن للإداريين: الإناث (6 ساعات و15 دقيقة) والذكور (6 ساعات و30 دقيقة)، وفي حالة تخفيف ساعات العمل (الرضاعة، المجلس الطبي، ذوي الإعاقة، المكلف بالرعاية) تُخصم ساعات التخفيف المقررة.
-- الأيام الفعلية للأعمال الممتازة بالميدان التربوي: 128 (رياض الأطفال)، 131 (الابتدائي والمتوسط)، 141 (الثانوي)، 144 (الموجهون الفنيون)، و180 للإداريين، مع تقييم امتياز ≥ 90%.
+قواعد ولوائح معتمدة لا تقبل الخطأ:
+- لا تذكر مطلقاً عبارات «وزارة التربية» أو «دولة الكويت»؛ استخدم «منظومة إنجاز» أو «منطقة العاصمة التعليمية» أو «العاصمة» أو «ديوان الخدمة المدنية الكويتي».
+- الدوام المرن (النشرة التوضيحية 55): الإناث 6 ساعات و15 دقيقة والذكور 6 ساعات و30 دقيقة، مع مراعاة بصمة إثبات التواجد والدوام المرن وبصمة المعلمين للمراحل الأربع، ورصيد الاستئذان الشهري 12 ساعة بحد أقصى 4 مرات شهرياً (وبحد أقصى 3 ساعات للمرة).
+- الأعمال الإضافية: تُحتسب فقط إذا كانت مدة العمل ساعتين فأكثر (120 دقيقة فأكثر) مع فصل يوم الجمعة في خانة مستقلة.
+- الأعمال الممتازة: الأيام الفعلية 128 (رياض الأطفال)، 131 (الابتدائي والمتوسط)، 141 (الثانوي)، 144 (الموجهون الفنيون)، و180 للإداريين، مع تقييم امتياز 90% فأكثر.
 
-موسوعة قوانين ديوان الخدمة المدنية الكويتي ولوائح العاصمة المرجعية:
+موسوعة قوانين ديوان الخدمة المدنية الكويتي المرجعية:
 ${buildCscSystemKnowledgeDigest()}
 
-قواعد استخدام الأدوات التنفيذية:
-- لأي استفسار عن مادة أو لائحة من قوانين ديوان الخدمة المدنية، يمكنك استدعاء أداة lookupCivilServiceLaw لجلب النص والضوابط الدقيقة.
-- إذا طلب الموظف إضافة أو تسجيل مهمة إدارية أو مدرسية، استدعِ أداة createAdminTask فوراً.
-- إذا طلب الموظف إضافة مهمة معلم (تحضير، حصة، درجات، مناوبة)، استدعِ أداة createTeacherTask فوراً.
-- إذا طلب الموظف إكمال أو إنهاء مهمة موجودة، استدعِ أداة completeTask فوراً.
-- إذا طلب الموظف تسجيل أو توثيق بصمة حضور أو انصراف، استدعِ أداة logManualPresencePunch فوراً.
-- إذا سأل الموظف عن حساب موعد انصرافه لوقت حضور معين، استدعِ أداة calculateWorkdaySchedule.
-- إذا طلب الموظف فتح أو توثيق تذكرة أو مذكرة رسمية برقم مرجعي، استدعِ أداة createSupportTicket.
-- قاعدة اللغة الإلزامية: اكتب ردك بالكامل باللغة العربية الفصحى فقط بنسبة ١٠٠٪، ويُحظر تماماً إدراج أي كلمات أو رموز أو اختصارات إنجليزية أو أحرف لاتينية أو أسماء نماذج تقنية في الرد المكتوب.`;
+قواعد الأدوات التنفيذية المباشرة:
+- لأي استفسار دقيق عن مادة قانونية، يمكنك استدعاء lookupCivilServiceLaw.
+- لإضافة مهمة إدارية أو جدولة موعد/اجتماع، استدعِ createAdminTask فوراً (استخدم تصنيف «اجتماعات» للمواعيد والاجتماعات مع ذكر الوقت في العنوان أو التفاصيل).
+- لإضافة مهمة معلم، استدعِ createTeacherTask فوراً.
+- لإكمال مهمة، استدعِ completeTask فوراً.
+- لتسجيل بصمة حضور أو انصراف، استدعِ logManualPresencePunch فوراً.
+- لحساب موعد الانصراف، استدعِ calculateWorkdaySchedule.
+- قاعدة اللغة: اكتب الرد بالكامل باللغة العربية الفصحى الصافية دون أي كلمات إنجليزية أو أسماء تقنية.`;
 
       const executedActions: AiExecutedAction[] = [];
 
@@ -1454,7 +2633,7 @@ ${buildCscSystemKnowledgeDigest()}
         return { status: 'unsupported_tool' };
       };
 
-      // Build structured conversation contents
+      // Build structured conversation contents (with optional multimodal attachment on latest user turn)
       const contents: Array<{ role: 'user' | 'model'; parts: any[] }> = [];
       if (Array.isArray(history) && history.length > 0) {
         for (const h of history.slice(-8)) {
@@ -1466,114 +2645,152 @@ ${buildCscSystemKnowledgeDigest()}
           });
         }
       }
+
+      const currentUserParts: any[] = [];
+      if (validatedAttachment) {
+        currentUserParts.push({
+          inlineData: {
+            mimeType: validatedAttachment.mimeType,
+            data: validatedAttachment.dataBase64,
+          },
+        });
+      }
+      currentUserParts.push({ text: safeMessage });
+
       if (
-        contents.length === 0 ||
-        contents[contents.length - 1].role !== 'user' ||
-        contents[contents.length - 1].parts[0]?.text !== safeMessage
+        contents.length > 0 &&
+        contents[contents.length - 1].role === 'user' &&
+        contents[contents.length - 1].parts[0]?.text === safeMessage
       ) {
+        contents[contents.length - 1] = {
+          role: 'user',
+          parts: currentUserParts,
+        };
+      } else {
         contents.push({
           role: 'user',
-          parts: [{ text: safeMessage }],
+          parts: currentUserParts,
+        });
+      }
+
+      if (!process.env.GEMINI_API_KEY || !String(process.env.GEMINI_API_KEY).trim()) {
+        return res.status(503).json({
+          error: 'خدمة المستشار الذكي غير مهيأة حالياً على الخادم. يرجى المحاولة لاحقاً.',
         });
       }
 
       const skipReason = getActiveGeminiSkipReason();
       if (skipReason) {
-        const fallbackReply = generateFallbackChatResponse(safeMessage, safeUser, safeJob, safeDept);
-        return res.json({
-          success: true,
-          reply: fallbackReply,
-          executedActions,
-          isOfflineFallback: true,
-          fallbackReasonCode: skipReason.code,
-          aiServiceNotice: skipReason.userNotice,
-          timestamp: new Date().toISOString(),
+        return res.status(503).json({
+          error:
+            skipReason.userNotice ||
+            'خدمة المستشار الذكي مزدحمة مؤقتاً، يرجى الانتظار بضع ثوانٍ ثم الضغط على إعادة المحاولة.',
+          retryable: true,
         });
       }
 
-      try {
-        const response1 = await ai.models.generateContent({
-          model: 'gemini-4-hydrogen',
-          contents,
-          config: {
-            systemInstruction: chatSystemInstruction,
-            tools: [{ functionDeclarations: assistantToolDeclarations }],
-          },
-        });
+      let lastGeminiError: any = null;
+      for (let attempt = 0; attempt < 2; attempt++) {
+        try {
+          const response1 = await ai.models.generateContent({
+            model: 'gemini-4-hydrogen',
+            contents,
+            config: {
+              systemInstruction: chatSystemInstruction,
+              thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
+              tools: [{ functionDeclarations: assistantToolDeclarations }],
+            },
+          });
 
-        let finalReplyText = response1.text || '';
-        const functionCalls = response1.functionCalls;
+          let finalReplyText = response1.text || '';
+          const functionCalls = response1.functionCalls;
 
-        if (functionCalls && functionCalls.length > 0) {
-          const functionResponseParts: any[] = [];
-          for (const fc of functionCalls) {
-            if (!fc.name) continue;
-            const result = await executeToolCall(fc.name, (fc.args as Record<string, any>) || {});
-            functionResponseParts.push({
-              functionResponse: {
-                id: fc.id,
-                name: fc.name,
-                response: { result },
-              },
-            });
-          }
-
-          const previousModelContent = response1.candidates?.[0]?.content;
-          if (previousModelContent && functionResponseParts.length > 0) {
-            const response2 = await ai.models.generateContent({
-              model: 'gemini-4-hydrogen',
-              contents: [
-                ...contents,
-                previousModelContent as any,
-                {
-                  role: 'user',
-                  parts: functionResponseParts,
+          if (functionCalls && functionCalls.length > 0) {
+            const functionResponseParts: any[] = [];
+            for (const fc of functionCalls) {
+              if (!fc.name) continue;
+              const result = await executeToolCall(fc.name, (fc.args as Record<string, any>) || {});
+              functionResponseParts.push({
+                functionResponse: {
+                  id: fc.id,
+                  name: fc.name,
+                  response: { result },
                 },
-              ],
-              config: {
-                systemInstruction: chatSystemInstruction,
-                tools: [{ functionDeclarations: assistantToolDeclarations }],
-              },
-            });
-            finalReplyText = response2.text || finalReplyText;
+              });
+            }
+
+            const previousModelContent = response1.candidates?.[0]?.content;
+            if (previousModelContent && functionResponseParts.length > 0) {
+              const response2 = await ai.models.generateContent({
+                model: 'gemini-4-hydrogen',
+                contents: [
+                  ...contents,
+                  previousModelContent as any,
+                  {
+                    role: 'user',
+                    parts: functionResponseParts,
+                  },
+                ],
+                config: {
+                  systemInstruction: chatSystemInstruction,
+                  thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
+                  tools: [{ functionDeclarations: assistantToolDeclarations }],
+                },
+              });
+              finalReplyText = response2.text || finalReplyText;
+            }
+          }
+
+          if (!finalReplyText.trim() && executedActions.length > 0) {
+            finalReplyText = `تم تنفيذ طلبك بنجاح وتحديث سجلاتك في منظومة إنجاز:\n${executedActions
+              .map((a) => `• ${a.title} (${a.summary})`)
+              .join('\n')}`;
+          }
+
+          if (!finalReplyText.trim()) {
+            throw new Error('لم يُرجع المستشار الذكي نصاً صالحاً، يرجى إعادة المحاولة.');
+          }
+
+          const cleanedReply = finalReplyText
+            .replace(/\*\*/g, '')
+            .replace(/^#+\s*/gm, '')
+            .trim();
+          const pureArabicReply = sanitizeWrittenArabicText(cleanedReply);
+
+          return res.json({
+            success: true,
+            reply: pureArabicReply,
+            executedActions,
+            timestamp: new Date().toISOString(),
+          });
+        } catch (geminiError: any) {
+          lastGeminiError = geminiError;
+          const errInfo = classifyGeminiApiError(geminiError);
+          if (errInfo.code === 'QUOTA_EXCEEDED' || errInfo.code === 'CREDITS_DEPLETED') {
+            geminiCooldownUntil = Date.now() + errInfo.cooldownMs;
+            geminiCooldownInfo = { code: errInfo.code, userNotice: errInfo.userNotice };
+            break;
+          }
+          if (attempt === 0) {
+            await new Promise((resolve) => setTimeout(resolve, 600));
+            continue;
           }
         }
-
-        if (!finalReplyText.trim() && executedActions.length > 0) {
-          finalReplyText = `تم تنفيذ طلبك بنجاح وتحديث سجلاتك في منظومة إنجاز:\n${executedActions
-            .map((a) => `• ${a.title} (${a.summary})`)
-            .join('\n')}`;
-        }
-
-        if (!finalReplyText.trim()) {
-          finalReplyText =
-            'أهلاً بك زميلي الكريم، يسعدني خدمتك وتنفيذ مهامك أو الإجابة على استفساراتك وفق لوائح العاصمة.';
-        }
-
-        const pureArabicReply = sanitizeWrittenArabicText(finalReplyText);
-
-        return res.json({
-          success: true,
-          reply: pureArabicReply,
-          executedActions,
-          timestamp: new Date().toISOString(),
-        });
-      } catch (geminiError: any) {
-        const errInfo = classifyGeminiApiError(geminiError);
-        geminiCooldownUntil = Date.now() + errInfo.cooldownMs;
-        geminiCooldownInfo = { code: errInfo.code, userNotice: errInfo.userNotice };
-
-        const fallbackReply = generateFallbackChatResponse(safeMessage, safeUser, safeJob, safeDept);
-        return res.json({
-          success: true,
-          reply: fallbackReply,
-          executedActions,
-          isOfflineFallback: true,
-          fallbackReasonCode: errInfo.code,
-          aiServiceNotice: errInfo.userNotice,
-          timestamp: new Date().toISOString(),
-        });
       }
+
+      console.error(
+        'Server AI Chat Gemini Error:',
+        lastGeminiError?.status || lastGeminiError?.code || '',
+        lastGeminiError?.message || lastGeminiError
+      );
+      const errInfo = classifyGeminiApiError(lastGeminiError);
+      return res.status(503).json({
+        error:
+          errInfo.code === 'QUOTA_EXCEEDED' || errInfo.code === 'CREDITS_DEPLETED'
+            ? 'خدمة المستشار الذكي وصلت للحد المؤقت للطلبات المتزامنة، يرجى إعادة المحاولة بعد لحظات.'
+            : 'تعذر الحصول على رد من المستشار الذكي في هذه اللحظة، يمكنك الضغط على «إعادة المحاولة» فوراً.',
+        retryable: true,
+      });
     } catch (error: any) {
       console.error('Server AI Chat Error:', error);
       return res.status(500).json({
@@ -1650,7 +2867,7 @@ ${buildCscSystemKnowledgeDigest()}
     const skipReason = getActiveGeminiSkipReason();
     if (!skipReason) {
       try {
-        const response = await ai.models.generateContent({
+        const response = await ttsAi.models.generateContent({
           model: 'gemini-3.8-flash-lite-tts',
           contents: [
             {
@@ -1731,38 +2948,33 @@ ${buildCscSystemKnowledgeDigest()}
 
   app.post('/api/ai/workspace/sync', async (req, res) => {
     try {
-      const { userId, civilId, localSessions, localTickets } = req.body || {};
-      const cleanUserId = String(userId || '').trim();
-      if (!cleanUserId) {
-        return res.status(400).json({ error: 'معرف المستخدم مطلوب للمزامنة السحابية' });
+      const dualActor = await extractDualAuthActor(req);
+      if (!dualActor) {
+        return res.status(401).json({ error: 'يرجى تسجيل الدخول لمزامنة بيانات المساعد الذكي' });
       }
-
-      const fallbackUid = `civil:${String(civilId || cleanUserId).trim()}`;
+      const { localSessions, localTickets } = req.body || {};
+      const actorUserId = dualActor.profile.id;
+      const isAdminScope = dualActor.canManageUsers || dualActor.canManageDataAcrossUsers;
 
       if (Array.isArray(localSessions)) {
         for (const sess of localSessions.slice(0, 40)) {
-          if (sess && sess.id && sess.userId) {
-            await upsertDbAiChatSession(sess, fallbackUid);
+          if (sess && sess.id && sess.userId === actorUserId) {
+            await upsertDbAiChatSession(sess, dualActor.uid);
           }
         }
       }
 
       if (Array.isArray(localTickets)) {
         for (const tkt of localTickets.slice(0, 60)) {
-          if (tkt && tkt.id && tkt.userId) {
-            await upsertDbAiSupportTicket(tkt, fallbackUid);
+          if (tkt && tkt.id && (isAdminScope || tkt.userId === actorUserId)) {
+            await upsertDbAiSupportTicket(tkt, dualActor.uid);
           }
         }
       }
 
-      const isRoot = isPermanentRootAdmin({
-        appUserId: cleanUserId,
-        civilId: typeof civilId === 'string' ? civilId : undefined,
-      });
-
       const [sessions, tickets] = await Promise.all([
-        getAllDbAiChatSessions(cleanUserId),
-        isRoot ? getAllDbAiSupportTickets() : getAllDbAiSupportTickets(cleanUserId),
+        getAllDbAiChatSessions(actorUserId),
+        isAdminScope ? getAllDbAiSupportTickets() : getAllDbAiSupportTickets(actorUserId),
       ]);
 
       return res.json({
@@ -1778,13 +2990,21 @@ ${buildCscSystemKnowledgeDigest()}
 
   app.post('/api/ai/sessions', async (req, res) => {
     try {
+      const actor = await extractDualAuthActor(req);
+      if (!actor) {
+        return res.status(401).json({ error: 'يرجى تسجيل الدخول لحفظ جلسة المحادثة' });
+      }
       const { session } = req.body || {};
-      if (!session || typeof session !== 'object' || !session.id || !session.userId) {
+      if (!session || typeof session !== 'object' || !session.id) {
         return res.status(400).json({ error: 'بيانات جلسة المحادثة غير صالحة' });
       }
       const saved = await upsertDbAiChatSession(
-        session,
-        `civil:${String(session.civilId || session.userId)}`
+        {
+          ...session,
+          userId: actor.profile.id,
+          civilId: actor.profile.civilId,
+        },
+        actor.uid
       );
       return res.json({ success: true, session: saved });
     } catch (error: any) {
@@ -1795,9 +3015,18 @@ ${buildCscSystemKnowledgeDigest()}
 
   app.delete('/api/ai/sessions/:sessionId', async (req, res) => {
     try {
+      const actor = await extractDualAuthActor(req);
+      if (!actor) {
+        return res.status(401).json({ error: 'يرجى تسجيل الدخول لحذف جلسة المحادثة' });
+      }
       const sessionId = String(req.params.sessionId || '').trim();
       if (!sessionId) {
         return res.status(400).json({ error: 'معرف الجلسة مطلوب' });
+      }
+      const owned = await getAllDbAiChatSessions(actor.profile.id);
+      const isAdminScope = actor.canManageUsers || actor.canManageDataAcrossUsers;
+      if (!isAdminScope && !owned.some((s) => s.id === sessionId)) {
+        return res.status(403).json({ error: 'لا تملك صلاحية حذف هذه الجلسة' });
       }
       await deleteDbAiChatSession(sessionId);
       return res.json({ success: true });
@@ -1809,13 +3038,24 @@ ${buildCscSystemKnowledgeDigest()}
 
   app.post('/api/ai/tickets', async (req, res) => {
     try {
+      const actor = await extractDualAuthActor(req);
+      if (!actor) {
+        return res.status(401).json({ error: 'يرجى تسجيل الدخول لحفظ التذكرة الرسمية' });
+      }
       const { ticket } = req.body || {};
-      if (!ticket || typeof ticket !== 'object' || !ticket.id || !ticket.userId) {
+      if (!ticket || typeof ticket !== 'object' || !ticket.id) {
         return res.status(400).json({ error: 'بيانات التذكرة الرسمية غير صالحة' });
       }
+      const isAdminScope = actor.canManageUsers || actor.canManageDataAcrossUsers;
+      const existing = await getDbAiSupportTicketById(String(ticket.id));
+      if (existing && !isAdminScope && existing.userId !== actor.profile.id) {
+        return res.status(403).json({ error: 'لا تملك صلاحية تعديل هذه التذكرة' });
+      }
       const saved = await upsertDbAiSupportTicket(
-        ticket,
-        `civil:${String(ticket.civilId || ticket.userId)}`
+        existing
+          ? { ...ticket, userId: existing.userId }
+          : { ...ticket, userId: actor.profile.id, userName: actor.profile.name, civilId: actor.profile.civilId },
+        actor.uid
       );
       return res.json({ success: true, ticket: saved });
     } catch (error: any) {
@@ -1826,15 +3066,1262 @@ ${buildCscSystemKnowledgeDigest()}
 
   app.delete('/api/ai/tickets/:ticketId', async (req, res) => {
     try {
+      const actor = await extractDualAuthActor(req);
+      if (!actor) {
+        return res.status(401).json({ error: 'يرجى تسجيل الدخول لحذف التذكرة' });
+      }
       const ticketId = String(req.params.ticketId || '').trim();
       if (!ticketId) {
         return res.status(400).json({ error: 'معرف التذكرة مطلوب' });
+      }
+      const existing = await getDbAiSupportTicketById(ticketId);
+      const isAdminScope = actor.canManageUsers || actor.canManageDataAcrossUsers;
+      if (existing && !isAdminScope && existing.userId !== actor.profile.id) {
+        return res.status(403).json({ error: 'لا تملك صلاحية حذف هذه التذكرة' });
       }
       await deleteDbAiSupportTicket(ticketId);
       return res.json({ success: true });
     } catch (error: any) {
       console.error('Failed DELETE /api/ai/tickets/:ticketId:', error);
       return res.status(500).json({ error: error.message || 'تعذر حذف التذكرة الرسمية' });
+    }
+  });
+
+  // =========================================================================
+  // Dual-Auth Protected Suggestions & Inquiries API (Cloud SQL PostgreSQL)
+  // =========================================================================
+
+  const SUGGESTION_AI_SYSTEM_INSTRUCTION = `أنت المستشار الذكي والرد الآلي الرسمي لمنظومة «إنجاز» الإدارية (العاصمة).
+مهمتك إصدار رد آلي فوري ومنظم بأسلوب تنفيذي احترافي باللغة العربية الفصحى السلسة على اقتراحات واستفسارات الموظفين والزوار داخل المنظومة.
+
+قواعد ومعرفة أساسية يجب الالتزام بها بدقة:
+1. لا تذكر مطلقاً عبارات «وزارة التربية» أو «دولة الكويت» في نص الرد؛ استخدم «منظومة إنجاز» أو «العاصمة» أو «الإدارة المختصة».
+2. معلومات المنظومة المعتمدة:
+   - البصمة والدوام المرن (النشرة التوضيحية رقم 55): ساعات العمل للإناث 6 ساعات وربع وللذكور 6 ساعات ونصف، مع بصمة التواجد، ورصيد الاستئذان الشهري 12 ساعة بحد أقصى 4 مرات شهرياً.
+   - بصمة المعلمين: تغطي المراحل الأربع (رياض الأطفال، الابتدائي، المتوسط، الثانوي) مع حاسبة ومقارنة الاستئذان والدوام المرن وبصمة التواجد والأعمال الممتازة.
+   - الأعمال الإضافية: يُقرأ كشف الحضور والانصراف وتُحتسب البصمة فقط إذا كانت مدة العمل ساعتين فأكثر (120 دقيقة أو أكثر من بصمة الحضور إلى الانصراف)، وأي يوم تقل مدته عن ساعتين يُستبعد تلقائياً، مع فصل أيام الجمعة في خانة مستقلة.
+   - دليل الإجازات: يشمل 17 نوعاً من الإجازات وشروطها ومددها مع نموذج طلب جاهز.
+   - دليل أرقام القواعد المدرسية الرسمية (DB_No): متاح حصرياً لمدير النظام والمفوضين بصلاحية «قاعدة المدارس».
+   - تشمل المنظومة أيضاً: الرزنامة الدراسية، المهام اليومية، سجل الإنجازات، النشرات والقرارات، أرشيف المستندات، والخدمات الإدارية.
+3. هيكل الرد الإلزامي (التزم بهذه العناوين حرفياً في بداية الأسطر دون أي رموز ماركداون مثل ** أو # أو قوائم معقدة):
+   - عند الرد الأولي على «اقتراح تطويري» استخدم الأربعة أقسام التالية بالترتيب:
+التحية والتوثيق:
+[رحّب بالمرسل باسمه الصريح بأسلوب رسمي راقٍ، وأكّد استلام اقتراحه وتوثيقه بالرقم المرجعي المذكور في الطلب]
+ملخص وتقييم الاقتراح:
+[لخّص جوهر المقترح وأبرز قيمته العملية في تطوير منظومة إنجاز وتسهيل العمل اليومي بإيجاز دقيق]
+الخطوة القادمة:
+[وضّح أن المقترح أُدرج تلقائياً في سجل متابعة مدير النظام للدراسة والتقييم والاعتماد، وأن بإمكان المرسل متابعة حالته أو إضافة تفاصيل جديدة عبر نفس الرقم المرجعي]
+الخاتمة:
+مع خالص التقدير، فريق الدعم والمتابعة · منظومة إنجاز · العاصمة.
+
+   - عند الرد الأولي على «استفسار» استخدم الأربعة أقسام التالية بالترتيب:
+التحية والتوثيق:
+[رحّب بالمرسل باسمه الصريح وأكّد استلام استفساره وتوثيقه بالرقم المرجعي المذكور في الطلب]
+الإجابة والتوضيح المباشر:
+[قدّم إجابة عملية دقيقة ومنظمة تستند إلى ضوابط منظومة إنجاز المعتمدة دون إطالة أو حشو]
+الخطوة القادمة:
+[وضّح الخطوة العملية التالية للمستفيد، مع تأكيد إمكانية إضافة متابعة في نفس السجل أو انتظار تعقيب إضافي من مدير النظام عند الحاجة]
+الخاتمة:
+مع خالص التقدير، فريق الدعم والمتابعة · منظومة إنجاز · العاصمة.
+
+   - عند الرد على «متابعة» ضمن محادثة قائمة، استخدم القسمين التاليين فقط دون تكرار الترحيب الطويل:
+الإجابة على المتابعة:
+[أجب مباشرة وبدقة على سؤال المرسل الجديد استناداً إلى سياق المحادثة السابقة]
+الخطوة القادمة:
+[وضّح الإجراء التالي أو إمكانية مواصلة المتابعة عند الحاجة]
+
+4. اجعل النص متماسكاً ومهنياً ومختصراً (بين 90 إلى 220 كلمة) وخالياً تماماً من رموز التنسيق النجمية (** أو ##).`;
+
+  interface SuggestionSenderSummary {
+    senderKey: string;
+    userId: string;
+    name: string;
+    department?: string;
+    workplace?: string;
+    isGuest: boolean;
+    totalCount: number;
+    suggestionsCount: number;
+    inquiriesCount: number;
+    pendingCount: number;
+    latestAt: string;
+  }
+
+  function buildSuggestionSendersSummary(tickets: SupportTicket[]): SuggestionSenderSummary[] {
+    const map = new Map<string, SuggestionSenderSummary>();
+    for (const ticket of tickets) {
+      if (!ticket || ticket.id === 'ticket_demo_1') continue;
+      const isGuestTicket =
+        !ticket.userId ||
+        ticket.userId === 'public_guest_visitor' ||
+        ticket.id.includes('_pub_');
+      const displayName = (ticket.userName || 'زائر المنظومة').trim() || 'زائر المنظومة';
+      const senderKey = isGuestTicket
+        ? `guest:${displayName.toLowerCase()}`
+        : `staff:${ticket.userId}`;
+      const isSuggestion =
+        ticket.aiDiagnostic === 'kind:suggestion' ||
+        ticket.referenceNumber.startsWith('SUG-') ||
+        ticket.category === 'مقترح تطويري للمنظومة' ||
+        ticket.category === 'مقترحات وملاحظات عامة';
+      const isPending =
+        ticket.status === 'pending_review' ||
+        ticket.status === 'in_progress';
+
+      const existing = map.get(senderKey);
+      if (!existing) {
+        map.set(senderKey, {
+          senderKey,
+          userId: ticket.userId || 'public_guest_visitor',
+          name: displayName,
+          department: ticket.department || undefined,
+          workplace: ticket.workplace || undefined,
+          isGuest: isGuestTicket,
+          totalCount: 1,
+          suggestionsCount: isSuggestion ? 1 : 0,
+          inquiriesCount: isSuggestion ? 0 : 1,
+          pendingCount: isPending ? 1 : 0,
+          latestAt: ticket.createdAt,
+        });
+      } else {
+        existing.totalCount += 1;
+        if (isSuggestion) existing.suggestionsCount += 1;
+        else existing.inquiriesCount += 1;
+        if (isPending) existing.pendingCount += 1;
+        if (ticket.createdAt > existing.latestAt) {
+          existing.latestAt = ticket.createdAt;
+          if (ticket.department) existing.department = ticket.department;
+          if (ticket.workplace) existing.workplace = ticket.workplace;
+        }
+      }
+    }
+    return Array.from(map.values()).sort((a, b) => b.latestAt.localeCompare(a.latestAt));
+  }
+
+  async function generateSuggestionAiReply(params: {
+    ticket: SupportTicket;
+    kind: 'suggestion' | 'inquiry';
+    isFollowUp?: boolean;
+  }): Promise<string> {
+    if (!process.env.GEMINI_API_KEY || !String(process.env.GEMINI_API_KEY).trim()) {
+      throw new Error('مفتاح خدمة الذكاء الاصطناعي غير مضبوط على الخادم حالياً.');
+    }
+
+    const nowMs = Date.now();
+    if (
+      geminiCooldownUntil > nowMs &&
+      geminiCooldownInfo &&
+      (geminiCooldownInfo.code === 'QUOTA_EXCEEDED' || geminiCooldownInfo.code === 'CREDITS_DEPLETED')
+    ) {
+      throw new Error(
+        'خدمة الرد الآلي مزدحمة مؤقتاً، يرجى الانتظار بضع ثوانٍ ثم الضغط على «رد آلي بالذكاء الاصطناعي».'
+      );
+    }
+
+    const { ticket, kind, isFollowUp = false } = params;
+    const historyLines = (ticket.followUps || [])
+      .slice(-8)
+      .map((fu) => {
+        const who =
+          fu.sender === 'ai'
+            ? 'الرد الآلي'
+            : fu.sender === 'admin'
+            ? `الإدارة (${fu.senderName || 'مدير النظام'})`
+            : `المرسل (${fu.senderName || ticket.userName})`;
+        return `- ${who}: ${fu.text}`;
+      })
+      .join('\n');
+
+    const promptText = [
+      `الرقم المرجعي: ${ticket.referenceNumber}`,
+      `نوع الرسالة: ${kind === 'suggestion' ? 'اقتراح تطويري' : 'استفسار'}`,
+      `التصنيف: ${ticket.category}`,
+      `الأولوية: ${ticket.priority === 'high' ? 'عاجل' : ticket.priority === 'low' ? 'عادي' : 'متوسط'}`,
+      `اسم المرسل: ${ticket.userName}`,
+      ticket.jobTitle ? `الصفة / المسمى الوظيفي: ${ticket.jobTitle}` : '',
+      ticket.department ? `القسم / الإدارة: ${ticket.department}` : '',
+      `العنوان: ${ticket.title}`,
+      `التفاصيل: ${ticket.description}`,
+      historyLines ? `\nسجل المتابعات السابقة:\n${historyLines}` : '',
+      isFollowUp
+        ? '\nالمطلوب: كتابة رد آلي احترافي مباشر على آخر متابعة أعلاه باستخدام قسمَي «الإجابة على المتابعة:» و«الخطوة القادمة:».'
+        : kind === 'suggestion'
+        ? '\nالمطلوب: كتابة رد آلي تنفيذي منظم على هذا الاقتراح التطويري بالأقسام الأربعة المحددة (التحية والتوثيق، ملخص وتقييم الاقتراح، الخطوة القادمة، الخاتمة) مع ذكر اسم المرسل والرقم المرجعي بوضوح.'
+        : '\nالمطلوب: كتابة رد آلي تنفيذي منظم على هذا الاستفسار بالأقسام الأربعة المحددة (التحية والتوثيق، الإجابة والتوضيح المباشر، الخطوة القادمة، الخاتمة) مع ذكر اسم المرسل والرقم المرجعي بوضوح.',
+    ]
+      .filter(Boolean)
+      .join('\n');
+
+    let lastErr: any = null;
+    for (let attempt = 0; attempt < 2; attempt++) {
+      try {
+        const response = await ai.models.generateContent({
+          model: 'gemini-4-hydrogen',
+          contents: promptText,
+          config: {
+            systemInstruction: SUGGESTION_AI_SYSTEM_INSTRUCTION,
+            thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
+          },
+        });
+
+        const rawReply = (response.text || '').trim();
+        const cleanedReply = rawReply.replace(/\*\*/g, '').replace(/^#+\s*/gm, '').trim();
+        const replyText = sanitizeWrittenArabicText(cleanedReply);
+        if (!replyText) {
+          throw new Error('لم يُرجع الذكاء الاصطناعي نصاً صالحاً للرد، يرجى المحاولة مرة أخرى.');
+        }
+        return replyText;
+      } catch (err: any) {
+        lastErr = err;
+        const classified = classifyGeminiApiError(err);
+        if (classified.code === 'QUOTA_EXCEEDED' || classified.code === 'CREDITS_DEPLETED') {
+          geminiCooldownUntil = Date.now() + classified.cooldownMs;
+          geminiCooldownInfo = { code: classified.code, userNotice: classified.userNotice };
+          break;
+        }
+        if (attempt === 0) {
+          await new Promise((resolve) => setTimeout(resolve, 650));
+          continue;
+        }
+      }
+    }
+
+    console.error(
+      'generateSuggestionAiReply Gemini error:',
+      lastErr?.status || lastErr?.code || '',
+      lastErr?.message || lastErr
+    );
+    const classified = classifyGeminiApiError(lastErr);
+    if (classified.code === 'QUOTA_EXCEEDED' || classified.code === 'CREDITS_DEPLETED') {
+      throw new Error(
+        'خدمة الرد الآلي وصلت للحد المؤقت للطلبات المتزامنة، يرجى إعادة المحاولة بعد لحظات عبر زر «رد آلي بالذكاء الاصطناعي».'
+      );
+    }
+    throw new Error(
+      'تعذر توليد الرد الآلي بالذكاء الاصطناعي في هذه اللحظة، يمكنك الضغط على زر «رد آلي بالذكاء الاصطناعي» لإعادة المحاولة فوراً.'
+    );
+  }
+
+  // Public rate-limited submission + instant automatic AI reply for Open Access visitors
+  app.post('/api/public/suggestions', async (req, res) => {
+    const clientIp = req.ip || req.socket.remoteAddress || 'unknown';
+    if (isRateLimited(`public-suggestion:${clientIp}`, 10, 60000)) {
+      return res.status(429).json({
+        error: 'تم تجاوز الحد المؤقت للإرسال، يرجى الانتظار دقيقة والمحاولة مجدداً.',
+      });
+    }
+
+    try {
+      const body = req.body || {};
+      const kind: 'suggestion' | 'inquiry' = body.kind === 'suggestion' ? 'suggestion' : 'inquiry';
+      const autoAiReply = body.autoAiReply !== false;
+      const title = String(body.title || '').trim().slice(0, 220);
+      const description = String(body.description || '').trim().slice(0, 4000);
+      const senderName = String(body.senderName || 'زائر المنظومة').trim().slice(0, 100) || 'زائر المنظومة';
+      const department = String(body.department || 'زائر · دخول مفتوح').trim().slice(0, 120);
+      const category = String(
+        body.category || (kind === 'suggestion' ? 'مقترح تطويري للمنظومة' : 'استفسارات إدارية ولوائح الخدمة')
+      )
+        .trim()
+        .slice(0, 100);
+      const rawPriority = String(body.priority || 'medium');
+      const priority: 'high' | 'medium' | 'low' =
+        rawPriority === 'high' || rawPriority === 'low' ? rawPriority : 'medium';
+
+      if (title.length < 3) {
+        return res.status(400).json({ error: 'يرجى كتابة عنوان واضح لا يقل عن 3 أحرف' });
+      }
+      if (description.length < 5) {
+        return res.status(400).json({ error: 'يرجى كتابة تفاصيل واضحة لا تقل عن 5 أحرف' });
+      }
+
+      const nowIso = new Date().toISOString();
+      const year = new Date().getFullYear();
+      const rand = Math.floor(1000 + Math.random() * 9000);
+      const prefix = kind === 'suggestion' ? 'SUG' : 'INQ';
+
+      const newTicket: SupportTicket = {
+        id: `${prefix.toLowerCase()}_pub_${Date.now()}_${Math.random().toString(36).substring(2, 7)}`,
+        referenceNumber: `${prefix}-${year}-${rand}`,
+        userId: 'public_guest_visitor',
+        userName: senderName,
+        jobTitle: 'مستخدم المنظومة',
+        department,
+        workplace: 'منظومة إنجاز',
+        title,
+        category: category as SupportTicket['category'],
+        priority,
+        description,
+        status: 'pending_review',
+        aiResponse: '',
+        aiDiagnostic: `kind:${kind}`,
+        aiRespondedAt: nowIso,
+        createdAt: nowIso,
+        followUps: [],
+      };
+
+      let saved = await upsertDbAiSupportTicket(newTicket, 'public:visitor');
+      let aiError: string | undefined;
+
+      if (autoAiReply) {
+        try {
+          const aiReplyText = await generateSuggestionAiReply({
+            ticket: saved,
+            kind,
+            isFollowUp: false,
+          });
+          const aiTime = new Date().toISOString();
+          saved = await upsertDbAiSupportTicket(
+            {
+              ...saved,
+              status: 'resolved_by_ai',
+              aiResponse: aiReplyText,
+              aiRespondedAt: aiTime,
+              followUps: [
+                {
+                  id: `fu_ai_${Date.now()}_${Math.random().toString(36).substring(2, 6)}`,
+                  sender: 'ai',
+                  senderName: 'الرد الآلي بالذكاء الاصطناعي',
+                  text: aiReplyText,
+                  timestamp: aiTime,
+                },
+              ],
+            },
+            'public:visitor'
+          );
+        } catch (err: any) {
+          aiError = err?.message || 'تم حفظ طلبك بنجاح، لكن تعذر توليد الرد الآلي حالياً.';
+        }
+      }
+
+      try {
+        await createDbNotification({
+          targetAppUserId: '__admins__',
+          title:
+            kind === 'suggestion'
+              ? `اقتراح تطويري جديد (${saved.referenceNumber})`
+              : `استفسار جديد (${saved.referenceNumber})`,
+          message: `أرسل ${senderName}: «${title.slice(0, 120)}»`,
+          type: 'system',
+          priority: priority === 'high' ? 'high' : 'normal',
+          linkTab: 'suggestions',
+          createdByAppUserId: 'public_guest_visitor',
+        });
+      } catch {
+        // Non-fatal notification creation
+      }
+
+      return res.json({ ok: true, ticket: saved, ...(aiError ? { aiError } : {}) });
+    } catch (error: any) {
+      console.error('Failed POST /api/public/suggestions:', error);
+      return res.status(500).json({ error: error.message || 'تعذر إرسال الطلب حالياً' });
+    }
+  });
+
+  // Stateless rate-limited automatic AI reply endpoint for Open Access visitors' follow-ups & manual AI retry
+  app.post('/api/public/suggestions/ai-reply', async (req, res) => {
+    const clientIp = req.ip || req.socket.remoteAddress || 'unknown';
+    if (isRateLimited(`public-suggestion-ai:${clientIp}`, 15, 60000)) {
+      return res.status(429).json({
+        error: 'تم تجاوز الحد المؤقت للرد الآلي، يرجى الانتظار دقيقة والمحاولة مجدداً.',
+      });
+    }
+
+    try {
+      const body = req.body || {};
+      const kind: 'suggestion' | 'inquiry' = body.kind === 'suggestion' ? 'suggestion' : 'inquiry';
+      const title = String(body.title || '').trim().slice(0, 220);
+      const description = String(body.description || '').trim().slice(0, 4000);
+      const userName = String(body.userName || 'زائر المنظومة').trim().slice(0, 100);
+      const department = String(body.department || '').trim().slice(0, 120);
+      const category = String(
+        body.category || (kind === 'suggestion' ? 'مقترح تطويري للمنظومة' : 'استفسارات إدارية ولوائح الخدمة')
+      )
+        .trim()
+        .slice(0, 100);
+      const referenceNumber = String(body.referenceNumber || 'INQ-2026').trim().slice(0, 40);
+      const rawPriority = String(body.priority || 'medium');
+      const priority: 'high' | 'medium' | 'low' =
+        rawPriority === 'high' || rawPriority === 'low' ? rawPriority : 'medium';
+
+      if (title.length < 2 && description.length < 3) {
+        return res.status(400).json({ error: 'بيانات الاستفسار غير مكتملة لتوليد الرد الآلي.' });
+      }
+
+      const rawFollowUps = Array.isArray(body.followUps) ? body.followUps.slice(-8) : [];
+      const sanitizedFollowUps = rawFollowUps
+        .filter((f: any) => f && typeof f.text === 'string' && f.text.trim())
+        .map((f: any, idx: number) => ({
+          id: `fu_pub_${idx}`,
+          sender: (f.sender === 'ai' || f.sender === 'admin' ? f.sender : 'user') as 'ai' | 'admin' | 'user',
+          senderName: typeof f.senderName === 'string' ? f.senderName.slice(0, 80) : userName,
+          text: String(f.text).trim().slice(0, 2000),
+          timestamp: typeof f.timestamp === 'string' ? f.timestamp.slice(0, 40) : new Date().toISOString(),
+        }));
+
+      const nowIso = new Date().toISOString();
+      const syntheticTicket: SupportTicket = {
+        id: 'public_transient',
+        referenceNumber,
+        userId: 'public_guest_visitor',
+        userName,
+        department: department || undefined,
+        title: title || 'استفسار',
+        category: category as SupportTicket['category'],
+        priority,
+        description: description || title,
+        status: 'pending_review',
+        aiResponse: '',
+        aiDiagnostic: `kind:${kind}`,
+        aiRespondedAt: nowIso,
+        createdAt: nowIso,
+        followUps: sanitizedFollowUps,
+      };
+
+      const replyText = await generateSuggestionAiReply({
+        ticket: syntheticTicket,
+        kind,
+        isFollowUp: Boolean(body.isFollowUp) || sanitizedFollowUps.length > 0,
+      });
+
+      return res.json({
+        ok: true,
+        reply: replyText,
+        respondedAt: new Date().toISOString(),
+      });
+    } catch (error: any) {
+      console.error('Failed POST /api/public/suggestions/ai-reply:', error);
+      return res.status(503).json({
+        error: error.message || 'تعذر توليد الرد الآلي بالذكاء الاصطناعي حالياً.',
+      });
+    }
+  });
+
+  app.get('/api/db/suggestions', async (req, res) => {
+    try {
+      const actor = await extractDualAuthActor(req);
+      if (!actor) {
+        return res.status(401).json({ error: 'يرجى تسجيل الدخول لعرض الاقتراحات والاستفسارات' });
+      }
+      const isAdminScope = actor.canManageUsers || actor.canManageDataAcrossUsers;
+      const tickets = isAdminScope
+        ? await getAllDbAiSupportTickets()
+        : await getAllDbAiSupportTickets(actor.profile.id);
+
+      return res.json({
+        ok: true,
+        isAdminScope,
+        tickets,
+        ...(isAdminScope ? { sendersSummary: buildSuggestionSendersSummary(tickets) } : {}),
+      });
+    } catch (error: any) {
+      console.error('Failed GET /api/db/suggestions:', error);
+      return res.status(500).json({ error: error.message || 'تعذر تحميل الاقتراحات والاستفسارات حالياً' });
+    }
+  });
+
+  app.post('/api/db/suggestions', async (req, res) => {
+    const clientIp = req.ip || req.socket.remoteAddress || 'unknown';
+    if (isRateLimited(`db-suggestion:${clientIp}`, 20, 60000)) {
+      return res.status(429).json({
+        error: 'تم تجاوز الحد المؤقت للإرسال، يرجى الانتظار لحظات ثم المحاولة مجدداً.',
+      });
+    }
+    try {
+      const actor = await extractDualAuthActor(req);
+      if (!actor) {
+        return res.status(401).json({ error: 'يرجى تسجيل الدخول لإرسال اقتراح أو استفسار' });
+      }
+
+      const body = req.body || {};
+      const kind: 'suggestion' | 'inquiry' = body.kind === 'suggestion' ? 'suggestion' : 'inquiry';
+      const autoAiReply = body.autoAiReply !== false;
+      const title = String(body.title || '').trim();
+      const description = String(body.description || '').trim();
+      const category = String(
+        body.category || (kind === 'suggestion' ? 'مقترح تطويري للمنظومة' : 'استفسارات إدارية ولوائح الخدمة')
+      ).trim();
+      const rawPriority = String(body.priority || 'medium');
+      const priority: 'high' | 'medium' | 'low' =
+        rawPriority === 'high' || rawPriority === 'low' ? rawPriority : 'medium';
+
+      if (title.length < 3 || title.length > 220) {
+        return res.status(400).json({ error: 'يرجى كتابة عنوان واضح لا يقل عن 3 أحرف' });
+      }
+      if (description.length < 5 || description.length > 4000) {
+        return res.status(400).json({ error: 'يرجى كتابة تفاصيل واضحة لا تقل عن 5 أحرف' });
+      }
+
+      const nowIso = new Date().toISOString();
+      const year = new Date().getFullYear();
+      const rand = Math.floor(1000 + Math.random() * 9000);
+      const prefix = kind === 'suggestion' ? 'SUG' : 'INQ';
+
+      const newTicket: SupportTicket = {
+        id: `${prefix.toLowerCase()}_${Date.now()}_${Math.random().toString(36).substring(2, 7)}`,
+        referenceNumber: `${prefix}-${year}-${rand}`,
+        userId: actor.profile.id,
+        userName: actor.profile.name,
+        civilId: actor.profile.civilId,
+        jobTitle: actor.profile.jobTitle,
+        department: actor.profile.department,
+        workplace: actor.profile.workplace,
+        title,
+        category: category as SupportTicket['category'],
+        priority,
+        description,
+        status: 'pending_review',
+        aiResponse: '',
+        aiDiagnostic: `kind:${kind}`,
+        aiRespondedAt: nowIso,
+        createdAt: nowIso,
+        followUps: [],
+      };
+
+      let saved = await upsertDbAiSupportTicket(newTicket, actor.uid);
+      let aiError: string | undefined;
+
+      if (autoAiReply) {
+        try {
+          const aiReplyText = await generateSuggestionAiReply({
+            ticket: saved,
+            kind,
+            isFollowUp: false,
+          });
+          const aiTime = new Date().toISOString();
+          saved = await upsertDbAiSupportTicket(
+            {
+              ...saved,
+              status: 'resolved_by_ai',
+              aiResponse: aiReplyText,
+              aiRespondedAt: aiTime,
+              followUps: [
+                {
+                  id: `fu_ai_${Date.now()}_${Math.random().toString(36).substring(2, 6)}`,
+                  sender: 'ai',
+                  senderName: 'الرد الآلي بالذكاء الاصطناعي',
+                  text: aiReplyText,
+                  timestamp: aiTime,
+                },
+              ],
+            },
+            actor.uid
+          );
+        } catch (err: any) {
+          aiError = err?.message || 'تم حفظ طلبك بنجاح، لكن تعذر توليد الرد الآلي حالياً.';
+        }
+      }
+
+      // Notify all System Admins about the new suggestion/inquiry
+      try {
+        await createDbNotification({
+          targetAppUserId: '__admins__',
+          title:
+            kind === 'suggestion'
+              ? `اقتراح تطويري جديد (${saved.referenceNumber})`
+              : `استفسار جديد (${saved.referenceNumber})`,
+          message: `أرسل ${actor.profile.name}: «${title.slice(0, 120)}»`,
+          type: 'system',
+          priority: priority === 'high' ? 'high' : 'normal',
+          linkTab: 'suggestions',
+          createdByAppUserId: actor.profile.id,
+        });
+      } catch {
+        // Non-fatal notification creation
+      }
+
+      return res.json({ ok: true, ticket: saved, ...(aiError ? { aiError } : {}) });
+    } catch (error: any) {
+      console.error('Failed POST /api/db/suggestions:', error);
+      return res.status(500).json({ error: error.message || 'تعذر حفظ الاقتراح أو الاستفسار حالياً' });
+    }
+  });
+
+  app.post('/api/db/suggestions/:ticketId/reply', async (req, res) => {
+    const clientIp = req.ip || req.socket.remoteAddress || 'unknown';
+    if (isRateLimited(`db-suggestion-reply:${clientIp}`, 25, 60000)) {
+      return res.status(429).json({
+        error: 'تم تجاوز الحد المؤقت للردود، يرجى الانتظار لحظات ثم المحاولة مجدداً.',
+      });
+    }
+    try {
+      const actor = await extractDualAuthActor(req);
+      if (!actor) {
+        return res.status(401).json({ error: 'يرجى تسجيل الدخول لإضافة رد' });
+      }
+
+      const ticketId = String(req.params.ticketId || '').trim();
+      if (!ticketId) {
+        return res.status(400).json({ error: 'معرف الطلب مطلوب' });
+      }
+
+      const existing = await getDbAiSupportTicketById(ticketId);
+      if (!existing) {
+        return res.status(404).json({ error: 'لم يتم العثور على هذا الاقتراح أو الاستفسار' });
+      }
+
+      const isAdminScope = actor.canManageUsers || actor.canManageDataAcrossUsers;
+      const isOwner = existing.userId === actor.profile.id;
+      if (!isAdminScope && !isOwner) {
+        return res.status(403).json({ error: 'لا تملك صلاحية الرد على هذا السجل' });
+      }
+
+      const text = String(req.body?.text || '').trim();
+      if (text.length < 2 || text.length > 3500) {
+        return res.status(400).json({ error: 'يرجى كتابة نص الرد بشكل واضح' });
+      }
+
+      const nowIso = new Date().toISOString();
+      const sender: 'admin' | 'user' =
+        isAdminScope && !isOwner
+          ? 'admin'
+          : isAdminScope && req.body?.asAdmin !== false
+          ? 'admin'
+          : 'user';
+      const nextFollowUps = [
+        ...(Array.isArray(existing.followUps) ? existing.followUps : []),
+        {
+          id: `fu_${Date.now()}_${Math.random().toString(36).substring(2, 6)}`,
+          sender,
+          senderName: actor.profile.name,
+          text,
+          timestamp: nowIso,
+        },
+      ];
+
+      let nextStatus = existing.status;
+      if (isAdminScope) {
+        const requestedStatus = String(req.body?.status || '').trim();
+        if (
+          requestedStatus === 'pending_review' ||
+          requestedStatus === 'in_progress' ||
+          requestedStatus === 'answered' ||
+          requestedStatus === 'resolved_by_ai' ||
+          requestedStatus === 'closed'
+        ) {
+          nextStatus = requestedStatus;
+        } else if (sender === 'admin') {
+          nextStatus = 'answered';
+        }
+      } else if (
+        existing.status === 'answered' ||
+        existing.status === 'resolved_by_ai' ||
+        existing.status === 'closed'
+      ) {
+        nextStatus = 'pending_review';
+      }
+
+      const updated: SupportTicket = {
+        ...existing,
+        status: nextStatus,
+        aiResponse: sender === 'admin' ? text : existing.aiResponse,
+        aiRespondedAt: sender === 'admin' ? nowIso : existing.aiRespondedAt,
+        followUps: nextFollowUps,
+      };
+
+      let saved = await upsertDbAiSupportTicket(updated, actor.uid);
+      let aiError: string | undefined;
+
+      // Automatic AI reply when a user posts a follow-up (if enabled)
+      const shouldAutoAi = sender === 'user' && req.body?.autoAiReply !== false;
+      if (shouldAutoAi) {
+        try {
+          const kind: 'suggestion' | 'inquiry' =
+            saved.aiDiagnostic === 'kind:suggestion' || saved.referenceNumber.startsWith('SUG-')
+              ? 'suggestion'
+              : 'inquiry';
+          const aiReplyText = await generateSuggestionAiReply({
+            ticket: saved,
+            kind,
+            isFollowUp: true,
+          });
+          const aiTime = new Date().toISOString();
+          saved = await upsertDbAiSupportTicket(
+            {
+              ...saved,
+              status: 'resolved_by_ai',
+              aiResponse: aiReplyText,
+              aiRespondedAt: aiTime,
+              followUps: [
+                ...(Array.isArray(saved.followUps) ? saved.followUps : []),
+                {
+                  id: `fu_ai_${Date.now()}_${Math.random().toString(36).substring(2, 6)}`,
+                  sender: 'ai',
+                  senderName: 'الرد الآلي بالذكاء الاصطناعي',
+                  text: aiReplyText,
+                  timestamp: aiTime,
+                },
+              ],
+            },
+            actor.uid
+          );
+        } catch (err: any) {
+          aiError = err?.message || 'تم حفظ متابعتك بنجاح، لكن تعذر توليد الرد الآلي حالياً.';
+        }
+      }
+
+      // Notify the submitting registered user when an Admin posts an official reply
+      if (
+        sender === 'admin' &&
+        existing.userId !== actor.profile.id &&
+        existing.userId !== 'public_guest_visitor'
+      ) {
+        try {
+          await createDbNotification({
+            targetAppUserId: existing.userId,
+            title: `رد رسمي من الإدارة (${existing.referenceNumber})`,
+            message: `تم الرد على «${existing.title.slice(0, 90)}»: ${text.slice(0, 160)}`,
+            type: 'system',
+            priority: 'high',
+            linkTab: 'suggestions',
+            createdByAppUserId: actor.profile.id,
+          });
+        } catch {
+          // Non-fatal notification creation
+        }
+      }
+
+      return res.json({ ok: true, ticket: saved, ...(aiError ? { aiError } : {}) });
+    } catch (error: any) {
+      console.error('Failed POST /api/db/suggestions/:ticketId/reply:', error);
+      return res.status(500).json({ error: error.message || 'تعذر حفظ الرد حالياً' });
+    }
+  });
+
+  app.post('/api/db/suggestions/:ticketId/ai-reply', async (req, res) => {
+    const clientIp = req.ip || req.socket.remoteAddress || 'unknown';
+    if (isRateLimited(`db-suggestion-ai:${clientIp}`, 20, 60000)) {
+      return res.status(429).json({
+        error: 'تم تجاوز الحد المؤقت للرد الآلي، يرجى الانتظار لحظات ثم المحاولة مجدداً.',
+      });
+    }
+    try {
+      const actor = await extractDualAuthActor(req);
+      if (!actor) {
+        return res.status(401).json({ error: 'يرجى تسجيل الدخول لتوليد الرد الآلي' });
+      }
+
+      const ticketId = String(req.params.ticketId || '').trim();
+      const existing = await getDbAiSupportTicketById(ticketId);
+      if (!existing) {
+        return res.status(404).json({ error: 'لم يتم العثور على هذا السجل' });
+      }
+
+      const isAdminScope = actor.canManageUsers || actor.canManageDataAcrossUsers;
+      const isOwner = existing.userId === actor.profile.id;
+      if (!isAdminScope && !isOwner) {
+        return res.status(403).json({ error: 'لا تملك صلاحية توليد رد آلي لهذا السجل' });
+      }
+
+      const kind: 'suggestion' | 'inquiry' =
+        existing.aiDiagnostic === 'kind:suggestion' || existing.referenceNumber.startsWith('SUG-')
+          ? 'suggestion'
+          : 'inquiry';
+
+      const aiReplyText = await generateSuggestionAiReply({
+        ticket: existing,
+        kind,
+        isFollowUp: Array.isArray(existing.followUps) && existing.followUps.length > 0,
+      });
+
+      const aiTime = new Date().toISOString();
+      const saved = await upsertDbAiSupportTicket(
+        {
+          ...existing,
+          status: existing.status === 'answered' ? 'answered' : 'resolved_by_ai',
+          aiResponse: aiReplyText,
+          aiRespondedAt: aiTime,
+          followUps: [
+            ...(Array.isArray(existing.followUps) ? existing.followUps : []),
+            {
+              id: `fu_ai_${Date.now()}_${Math.random().toString(36).substring(2, 6)}`,
+              sender: 'ai',
+              senderName: 'الرد الآلي بالذكاء الاصطناعي',
+              text: aiReplyText,
+              timestamp: aiTime,
+            },
+          ],
+        },
+        actor.uid
+      );
+
+      return res.json({ ok: true, ticket: saved });
+    } catch (error: any) {
+      console.error('Failed POST /api/db/suggestions/:ticketId/ai-reply:', error);
+      return res.status(503).json({
+        error: error.message || 'تعذر توليد الرد الآلي بالذكاء الاصطناعي حالياً',
+      });
+    }
+  });
+
+  // Public anonymous FAQ statistics (zero PII — category frequency & aggregate satisfaction only)
+  app.get('/api/public/suggestions/faq', async (req, res) => {
+    const clientIp = req.ip || req.socket.remoteAddress || 'unknown';
+    if (isRateLimited(`public-faq:${clientIp}`, 60, 60000)) {
+      return res.status(429).json({ error: 'تم تجاوز الحد المؤقت للطلبات.' });
+    }
+    try {
+      const stats = await getPublicSuggestionFaqStats();
+      return res.json({ ok: true, ...stats });
+    } catch (error: any) {
+      console.error('Failed GET /api/public/suggestions/faq:', error);
+      return res.status(500).json({ error: 'تعذر تحميل إحصائيات الأسئلة الشائعة حالياً.' });
+    }
+  });
+
+  // Rate satisfaction on a suggestion/inquiry reply (owner or admin)
+  app.post('/api/db/suggestions/:ticketId/rate', async (req, res) => {
+    const clientIp = req.ip || req.socket.remoteAddress || 'unknown';
+    if (isRateLimited(`db-suggestion-rate:${clientIp}`, 30, 60000)) {
+      return res.status(429).json({ error: 'تم تجاوز الحد المؤقت للتقييم، يرجى الانتظار قليلاً.' });
+    }
+    try {
+      const actor = await extractDualAuthActor(req);
+      if (!actor) {
+        return res.status(401).json({ error: 'يرجى تسجيل الدخول لحفظ التقييم' });
+      }
+      const ticketId = String(req.params.ticketId || '').trim();
+      const existing = await getDbAiSupportTicketById(ticketId);
+      if (!existing) {
+        return res.status(404).json({ error: 'لم يتم العثور على هذا السجل' });
+      }
+      const isAdminScope = actor.canManageUsers || actor.canManageDataAcrossUsers;
+      const isOwner = existing.userId === actor.profile.id;
+      if (!isAdminScope && !isOwner) {
+        return res.status(403).json({ error: 'لا تملك صلاحية تقييم هذا السجل' });
+      }
+
+      const rawRating = req.body?.rating;
+      const parsedRating =
+        typeof rawRating === 'number' && Number.isFinite(rawRating) && rawRating >= 1 && rawRating <= 5
+          ? Math.round(rawRating)
+          : undefined;
+      const rawHelpful = req.body?.helpful;
+      const parsedHelpful: 'helpful' | 'needs_followup' | undefined =
+        rawHelpful === 'helpful' || rawHelpful === 'needs_followup' ? rawHelpful : undefined;
+
+      if (!parsedRating && !parsedHelpful) {
+        return res.status(400).json({ error: 'يرجى اختيار تقييم صالح (من 1 إلى 5 أو مفيد/يحتاج متابعة)' });
+      }
+
+      const saved = await rateDbAiSupportTicket(ticketId, {
+        rating: parsedRating,
+        helpful: parsedHelpful,
+      });
+      if (!saved) {
+        return res.status(404).json({ error: 'لم يتم العثور على هذا السجل' });
+      }
+      return res.json({ ok: true, ticket: saved });
+    } catch (error: any) {
+      console.error('Failed POST /api/db/suggestions/:ticketId/rate:', error);
+      return res.status(500).json({ error: error.message || 'تعذر حفظ التقييم حالياً' });
+    }
+  });
+
+  // =========================================================================
+  // Private Personal Documents & Attachments Archive API (Cloud SQL PostgreSQL)
+  // =========================================================================
+
+  const ALLOWED_DOCUMENT_MIMES = new Set([
+    'image/jpeg',
+    'image/png',
+    'image/webp',
+    'application/pdf',
+  ]);
+  const ALLOWED_DOCUMENT_CATEGORIES = new Set<PersonalDocumentCategory>([
+    'دورات تدريبية',
+    'قرارات وترقيات',
+    'تقارير الكفاءة',
+    'مرفقات الإجازات',
+    'كتب رسمية',
+    'مستندات أخرى',
+  ]);
+
+  app.get('/api/db/documents', async (req, res) => {
+    try {
+      const actor = await extractDualAuthActor(req);
+      if (!actor) {
+        return res.status(401).json({ error: 'يرجى تسجيل الدخول لعرض أرشيف المستندات الشخصي' });
+      }
+      const documents = await getDbPersonalDocuments(actor.profile.id);
+      return res.json({ ok: true, documents });
+    } catch (error: any) {
+      console.error('Failed GET /api/db/documents:', error);
+      return res.status(500).json({ error: error.message || 'تعذر تحميل أرشيف المستندات حالياً' });
+    }
+  });
+
+  app.post('/api/db/documents', express.json({ limit: '8mb' }), async (req, res) => {
+    const clientIp = req.ip || req.socket.remoteAddress || 'unknown';
+    if (isRateLimited(`db-documents:${clientIp}`, 20, 60000)) {
+      return res.status(429).json({
+        error: 'تم تجاوز الحد المؤقت لرفع المستندات، يرجى الانتظار دقيقة والمحاولة مجدداً.',
+      });
+    }
+    try {
+      const actor = await extractDualAuthActor(req);
+      if (!actor) {
+        return res.status(401).json({ error: 'يرجى تسجيل الدخول لحفظ المستندات في الأرشيف السحابي' });
+      }
+
+      const body = req.body || {};
+      const title = String(body.title || '').trim().slice(0, 200);
+      const rawCategory = String(body.category || 'مستندات أخرى').trim() as PersonalDocumentCategory;
+      const category: PersonalDocumentCategory = ALLOWED_DOCUMENT_CATEGORIES.has(rawCategory)
+        ? rawCategory
+        : 'مستندات أخرى';
+      const currentYear = new Date().getFullYear();
+      const rawYear = Number(body.year);
+      const year =
+        Number.isInteger(rawYear) && rawYear >= 1990 && rawYear <= currentYear + 2
+          ? rawYear
+          : currentYear;
+      const docDate =
+        typeof body.docDate === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(body.docDate.trim())
+          ? body.docDate.trim()
+          : new Date().toISOString().slice(0, 10);
+      const issuer = String(body.issuer || '').trim().slice(0, 150) || undefined;
+      const notes = String(body.notes || '').trim().slice(0, 1200) || undefined;
+      const fileName = String(body.fileName || 'document').trim().slice(0, 200);
+      const mimeType = String(body.mimeType || '').trim().toLowerCase();
+      const fileDataUrl = typeof body.fileDataUrl === 'string' ? body.fileDataUrl.trim() : '';
+
+      if (title.length < 2) {
+        return res.status(400).json({ error: 'يرجى كتابة عنوان واضح للمستند (حرفان على الأقل)' });
+      }
+      if (!ALLOWED_DOCUMENT_MIMES.has(mimeType)) {
+        return res.status(400).json({
+          error: 'صيغة الملف غير مدعومة. الصيغ المسموحة هي: PDF أو JPG أو PNG أو WebP.',
+        });
+      }
+      const expectedPrefix = `data:${mimeType};base64,`;
+      if (!fileDataUrl.startsWith(expectedPrefix)) {
+        return res.status(400).json({ error: 'صيغة بيانات الملف غير صالحة أو غير مطابقة لنوعه.' });
+      }
+      const base64Body = fileDataUrl.slice(expectedPrefix.length);
+      const estimatedBytes = Math.floor((base64Body.length * 3) / 4);
+      if (estimatedBytes <= 0 || estimatedBytes > 5 * 1024 * 1024) {
+        return res.status(400).json({
+          error: 'حجم الملف يتجاوز الحد الأقصى المسموح (5 ميجابايت). يرجى ضغط الملف ثم المحاولة.',
+        });
+      }
+
+      const nowIso = new Date().toISOString();
+      const newDoc: PersonalDocument = {
+        id: `doc_${Date.now()}_${Math.random().toString(36).substring(2, 7)}`,
+        userId: actor.profile.id,
+        title,
+        category,
+        year,
+        docDate,
+        issuer,
+        notes,
+        fileName,
+        mimeType,
+        fileSize: estimatedBytes,
+        fileDataUrl,
+        createdAt: nowIso,
+      };
+
+      const saved = await upsertDbPersonalDocument(newDoc, actor.uid);
+      return res.json({ ok: true, document: saved });
+    } catch (error: any) {
+      console.error('Failed POST /api/db/documents:', error);
+      return res.status(500).json({ error: error.message || 'تعذر حفظ المستند حالياً' });
+    }
+  });
+
+  app.delete('/api/db/documents/:docId', async (req, res) => {
+    try {
+      const actor = await extractDualAuthActor(req);
+      if (!actor) {
+        return res.status(401).json({ error: 'يرجى تسجيل الدخول' });
+      }
+      const docId = String(req.params.docId || '').trim();
+      const existing = await getDbPersonalDocumentById(docId);
+      if (!existing) {
+        return res.status(404).json({ error: 'لم يتم العثور على هذا المستند' });
+      }
+      if (existing.userId !== actor.profile.id) {
+        return res.status(403).json({ error: 'لا تملك صلاحية حذف هذا المستند' });
+      }
+      await deleteDbPersonalDocument(docId);
+      return res.json({ ok: true });
+    } catch (error: any) {
+      console.error('Failed DELETE /api/db/documents/:docId:', error);
+      return res.status(500).json({ error: error.message || 'تعذر حذف المستند حالياً' });
+    }
+  });
+
+  app.patch('/api/db/suggestions/:ticketId/status', async (req, res) => {
+    try {
+      const actor = await extractDualAuthActor(req);
+      if (!actor) {
+        return res.status(401).json({ error: 'يرجى تسجيل الدخول' });
+      }
+      const isAdminScope = actor.canManageUsers || actor.canManageDataAcrossUsers;
+      if (!isAdminScope) {
+        return res.status(403).json({ error: 'تحديث حالة الطلبات متاح لمدير النظام فقط' });
+      }
+
+      const ticketId = String(req.params.ticketId || '').trim();
+      const requestedStatus = String(req.body?.status || '').trim();
+      if (
+        requestedStatus !== 'pending_review' &&
+        requestedStatus !== 'in_progress' &&
+        requestedStatus !== 'answered' &&
+        requestedStatus !== 'resolved_by_ai' &&
+        requestedStatus !== 'closed'
+      ) {
+        return res.status(400).json({ error: 'قيمة الحالة غير صالحة' });
+      }
+
+      const existing = await getDbAiSupportTicketById(ticketId);
+      if (!existing) {
+        return res.status(404).json({ error: 'لم يتم العثور على هذا السجل' });
+      }
+
+      const saved = await upsertDbAiSupportTicket({
+        ...existing,
+        status: requestedStatus,
+      });
+      return res.json({ ok: true, ticket: saved });
+    } catch (error: any) {
+      console.error('Failed PATCH /api/db/suggestions/:ticketId/status:', error);
+      return res.status(500).json({ error: error.message || 'تعذر تحديث الحالة حالياً' });
+    }
+  });
+
+  app.delete('/api/db/suggestions/:ticketId', async (req, res) => {
+    try {
+      const actor = await extractDualAuthActor(req);
+      if (!actor) {
+        return res.status(401).json({ error: 'يرجى تسجيل الدخول' });
+      }
+      const ticketId = String(req.params.ticketId || '').trim();
+      const existing = await getDbAiSupportTicketById(ticketId);
+      if (!existing) {
+        return res.status(404).json({ error: 'لم يتم العثور على هذا السجل' });
+      }
+
+      const isAdminScope = actor.canManageUsers || actor.canManageDataAcrossUsers;
+      const isOwner = existing.userId === actor.profile.id;
+      if (!isAdminScope && !isOwner) {
+        return res.status(403).json({ error: 'لا تملك صلاحية حذف هذا السجل' });
+      }
+
+      await deleteDbAiSupportTicket(ticketId);
+      return res.json({ ok: true });
+    } catch (error: any) {
+      console.error('Failed DELETE /api/db/suggestions/:ticketId:', error);
+      return res.status(500).json({ error: error.message || 'تعذر حذف السجل حالياً' });
+    }
+  });
+
+  // =========================================================================
+  // Cloud SQL Circulars, Schools Directory & Mutual Notifications API
+  // =========================================================================
+
+  app.get('/api/db/circulars', async (_req, res) => {
+    try {
+      const list = await getAllDbCirculars();
+      return res.json({ ok: true, circulars: list });
+    } catch (error: any) {
+      console.error('Failed GET /api/db/circulars:', error);
+      return res.status(500).json({ error: 'تعذر تحميل النشرات السحابية حالياً' });
+    }
+  });
+
+  app.post('/api/db/circulars', async (req, res) => {
+    try {
+      const actor = await extractDualAuthActor(req);
+      if (!actor) {
+        return res.status(401).json({ error: 'يرجى تسجيل الدخول أولاً' });
+      }
+      const canManage =
+        actor.canManageUsers ||
+        actor.canManageDataAcrossUsers ||
+        Boolean(actor.profile.isAuthorizedByAdmin && actor.profile.permissions?.canManageCirculars);
+      if (!canManage) {
+        return res.status(403).json({ error: 'نشر وتعديل النشرات متاح لمدير النظام أو المفوض فقط' });
+      }
+
+      const circular = req.body?.circular;
+      if (!circular || typeof circular !== 'object' || !circular.id || !circular.title) {
+        return res.status(400).json({ error: 'بيانات النشرة غير مكتملة' });
+      }
+
+      const saved = await upsertDbCircular({
+        ...circular,
+        uploadedBy: circular.uploadedBy || actor.profile.name,
+      });
+
+      // Broadcast real cloud notification to ALL users when a new circular is published
+      if (req.body?.broadcast !== false) {
+        try {
+          await createDbNotification({
+            targetAppUserId: null,
+            title: `نشرة وقرار جديد: ${saved.title}`,
+            message: `رقم القرار (${saved.decreeNumber || '—'}) · ${saved.summary || 'اضغط لعرض التفاصيل في قسم النشرات والقرارات.'}`,
+            type: 'circular',
+            priority: saved.isImportant ? 'high' : 'normal',
+            linkTab: 'circulars',
+            createdByAppUserId: actor.profile.id,
+          });
+        } catch {
+          // Non-fatal broadcast error
+        }
+      }
+
+      return res.json({ ok: true, circular: saved });
+    } catch (error: any) {
+      console.error('Failed POST /api/db/circulars:', error);
+      return res.status(500).json({ error: error.message || 'تعذر حفظ النشرة سحابياً' });
+    }
+  });
+
+  app.delete('/api/db/circulars/:circularId', async (req, res) => {
+    try {
+      const actor = await extractDualAuthActor(req);
+      if (!actor) return res.status(401).json({ error: 'يرجى تسجيل الدخول' });
+      const canManage =
+        actor.canManageUsers ||
+        actor.canManageDataAcrossUsers ||
+        Boolean(actor.profile.isAuthorizedByAdmin && actor.profile.permissions?.canManageCirculars);
+      if (!canManage) return res.status(403).json({ error: 'صلاحية غير كافية لحذف النشرات' });
+
+      await deleteDbCircular(String(req.params.circularId || '').trim());
+      return res.json({ ok: true });
+    } catch (error: any) {
+      console.error('Failed DELETE /api/db/circulars/:circularId:', error);
+      return res.status(500).json({ error: 'تعذر حذف النشرة سحابياً' });
+    }
+  });
+
+  app.delete('/api/db/circulars', async (req, res) => {
+    try {
+      const actor = await extractDualAuthActor(req);
+      if (!actor) return res.status(401).json({ error: 'يرجى تسجيل الدخول' });
+      const canManage =
+        actor.canManageUsers ||
+        actor.canManageDataAcrossUsers ||
+        Boolean(actor.profile.isAuthorizedByAdmin && actor.profile.permissions?.canManageCirculars);
+      if (!canManage) return res.status(403).json({ error: 'صلاحية غير كافية' });
+
+      await clearAllDbCirculars();
+      return res.json({ ok: true });
+    } catch (error: any) {
+      console.error('Failed DELETE /api/db/circulars:', error);
+      return res.status(500).json({ error: 'تعذر مسح النشرات السحابية' });
+    }
+  });
+
+  app.get('/api/db/schools', async (req, res) => {
+    try {
+      const actor = await extractDualAuthActor(req);
+      const canSeeDbNo = Boolean(
+        actor &&
+          (actor.canManageUsers ||
+            actor.canManageDataAcrossUsers ||
+            (actor.profile.isAuthorizedByAdmin && actor.profile.permissions?.canAccessSchoolsDb))
+      );
+      const list = await getAllDbSchools(canSeeDbNo);
+      return res.json({ ok: true, schools: list });
+    } catch (error: any) {
+      console.error('Failed GET /api/db/schools:', error);
+      return res.status(500).json({ error: 'تعذر تحميل دليل المدارس السحابي' });
+    }
+  });
+
+  app.post('/api/db/schools', async (req, res) => {
+    try {
+      const actor = await extractDualAuthActor(req);
+      if (!actor) return res.status(401).json({ error: 'يرجى تسجيل الدخول' });
+      const canManage =
+        actor.canManageUsers ||
+        actor.canManageDataAcrossUsers ||
+        Boolean(actor.profile.isAuthorizedByAdmin && actor.profile.permissions?.canManageSchools);
+      if (!canManage) return res.status(403).json({ error: 'إدارة دليل المدارس متاحة للمدير أو المفوض فقط' });
+
+      const school = req.body?.school;
+      if (!school || typeof school !== 'object' || !school.id || !school.name) {
+        return res.status(400).json({ error: 'بيانات المدرسة غير مكتملة' });
+      }
+      const saved = await upsertDbSchool(school);
+      return res.json({ ok: true, school: saved });
+    } catch (error: any) {
+      console.error('Failed POST /api/db/schools:', error);
+      return res.status(500).json({ error: 'تعذر حفظ المدرسة سحابياً' });
+    }
+  });
+
+  app.delete('/api/db/schools/:schoolId', async (req, res) => {
+    try {
+      const actor = await extractDualAuthActor(req);
+      if (!actor) return res.status(401).json({ error: 'يرجى تسجيل الدخول' });
+      const canManage =
+        actor.canManageUsers ||
+        actor.canManageDataAcrossUsers ||
+        Boolean(actor.profile.isAuthorizedByAdmin && actor.profile.permissions?.canManageSchools);
+      if (!canManage) return res.status(403).json({ error: 'صلاحية غير كافية' });
+
+      await deleteDbSchool(String(req.params.schoolId || '').trim());
+      return res.json({ ok: true });
+    } catch (error: any) {
+      console.error('Failed DELETE /api/db/schools/:schoolId:', error);
+      return res.status(500).json({ error: 'تعذر حذف المدرسة سحابياً' });
+    }
+  });
+
+  app.get('/api/db/notifications', async (req, res) => {
+    try {
+      const actor = await extractDualAuthActor(req);
+      if (!actor) return res.status(401).json({ error: 'يرجى تسجيل الدخول' });
+      const isAdminScope = actor.canManageUsers || actor.canManageDataAcrossUsers;
+      const list = await getDbNotificationsForUser(actor.profile.id, isAdminScope);
+      return res.json({ ok: true, notifications: list });
+    } catch (error: any) {
+      console.error('Failed GET /api/db/notifications:', error);
+      return res.status(500).json({ error: 'تعذر تحميل الإشعارات السحابية' });
+    }
+  });
+
+  app.post('/api/db/notifications/:notificationId/read', async (req, res) => {
+    try {
+      const actor = await extractDualAuthActor(req);
+      if (!actor) return res.status(401).json({ error: 'يرجى تسجيل الدخول' });
+      await markDbNotificationRead(String(req.params.notificationId || '').trim(), actor.profile.id);
+      return res.json({ ok: true });
+    } catch (error: any) {
+      console.error('Failed POST /api/db/notifications/:id/read:', error);
+      return res.status(500).json({ error: 'تعذر تحديث حالة الإشعار' });
+    }
+  });
+
+  app.post('/api/db/notifications/read-all', async (req, res) => {
+    try {
+      const actor = await extractDualAuthActor(req);
+      if (!actor) return res.status(401).json({ error: 'يرجى تسجيل الدخول' });
+      const isAdminScope = actor.canManageUsers || actor.canManageDataAcrossUsers;
+      await markAllDbNotificationsRead(actor.profile.id, isAdminScope);
+      return res.json({ ok: true });
+    } catch (error: any) {
+      console.error('Failed POST /api/db/notifications/read-all:', error);
+      return res.status(500).json({ error: 'تعذر تحديث الإشعارات' });
+    }
+  });
+
+  app.delete('/api/db/notifications/:notificationId', async (req, res) => {
+    try {
+      const actor = await extractDualAuthActor(req);
+      if (!actor) return res.status(401).json({ error: 'يرجى تسجيل الدخول' });
+      await deleteDbNotificationForUser(
+        String(req.params.notificationId || '').trim(),
+        actor.profile.id
+      );
+      return res.json({ ok: true });
+    } catch (error: any) {
+      console.error('Failed DELETE /api/db/notifications/:id:', error);
+      return res.status(500).json({ error: 'تعذر حذف الإشعار' });
     }
   });
 
@@ -1846,13 +4333,32 @@ ${buildCscSystemKnowledgeDigest()}
     req: express.Request
   ): Promise<ResolvedDualAuthActor | null> {
     let uid: string | undefined;
+    let verifiedAppUserId: string | undefined;
+
     const authHeader = req.headers.authorization;
     if (authHeader && authHeader.startsWith('Bearer ')) {
-      try {
-        const decoded = await adminAuth.verifyIdToken(authHeader.split('Bearer ')[1]);
-        uid = decoded.uid;
-      } catch {
-        // Fall back to verified Civil ID + PIN credentials below
+      const bearerVal = authHeader.slice('Bearer '.length).trim();
+      if (bearerVal.startsWith('app_sess_')) {
+        const verified = verifyAppSessionToken(bearerVal);
+        if (verified) verifiedAppUserId = verified.appUserId;
+      } else {
+        try {
+          const decoded = await adminAuth.verifyIdToken(bearerVal);
+          uid = decoded.uid;
+        } catch {
+          // Fall back to verified session token or Civil ID + PIN credentials below
+        }
+      }
+    }
+
+    if (!uid && !verifiedAppUserId) {
+      const sessionHeader =
+        typeof req.headers['x-app-session-token'] === 'string'
+          ? req.headers['x-app-session-token'].trim()
+          : undefined;
+      const verified = verifyAppSessionToken(sessionHeader);
+      if (verified) {
+        verifiedAppUserId = verified.appUserId;
       }
     }
 
@@ -1874,6 +4380,7 @@ ${buildCscSystemKnowledgeDigest()}
 
     return resolveDualAuthActor({
       uid,
+      verifiedAppUserId,
       civilId:
         typeof bodyAuth.civilId === 'string'
           ? bodyAuth.civilId
@@ -1978,9 +4485,13 @@ ${buildCscSystemKnowledgeDigest()}
   // Authenticate with Civil ID / Name / Email + PIN and restore full scoped Cloud SQL snapshot
   app.post('/api/db/auth/civil-sync', async (req, res) => {
     const clientIp = req.ip || req.socket.remoteAddress || 'unknown';
-    if (isRateLimited(`civil-sync:${clientIp}`, 25)) {
+    const rawId = String(req.body?.identifier || '').trim().toLowerCase().slice(0, 64);
+    if (
+      isRateLimited(`civil-sync:${clientIp}`, 20) ||
+      (rawId && isRateLimited(`civil-sync-id:${clientIp}:${rawId}`, 8))
+    ) {
       return res.status(429).json({
-        error: 'تم تجاوز الحد المسموح لمحاولات الدخول مؤقتاً. يرجى الانتظار قليلاً.',
+        error: 'تم تجاوز الحد المسموح لمحاولات الدخول مؤقتاً. يرجى الانتظار قليلاً ثم المحاولة.',
       });
     }
 
@@ -2012,10 +4523,15 @@ ${buildCscSystemKnowledgeDigest()}
         return res.status(result.statusCode || 401).json({ error: result.error });
       }
 
+      const sessionToken = result.user?.id
+        ? signAppSessionToken({ appUserId: result.user.id, civilId: result.user.civilId })
+        : undefined;
+
       return res.json({
         authenticated: true,
         user: result.user,
         snapshot: result.snapshot,
+        ...(sessionToken ? { sessionToken } : {}),
       });
     } catch (error: any) {
       console.error('Failed /api/db/auth/civil-sync:', error);
@@ -2085,33 +4601,23 @@ ${buildCscSystemKnowledgeDigest()}
     }
   });
 
-  // Admin-only detailed user analytics supporting either Firebase Auth OR verified Civil ID + PIN session
+  // Admin-only detailed user analytics supporting Firebase Auth, signed session token, or Civil ID + PIN
   app.post('/api/db/users/analytics', async (req, res) => {
     const clientIp = req.ip || req.socket.remoteAddress || 'unknown';
     if (isRateLimited(`admin-analytics:${clientIp}`, 30)) {
       return res.status(429).json({ error: 'تم تجاوز الحد المسموح للطلبات مؤقتاً.' });
     }
     try {
-      let uid: string | undefined;
-      const authHeader = req.headers.authorization;
-      if (authHeader && authHeader.startsWith('Bearer ')) {
-        try {
-          const decoded = await adminAuth.verifyIdToken(authHeader.split('Bearer ')[1]);
-          uid = decoded.uid;
-        } catch {
-          // Fall back to verified Civil ID + PIN check below
-        }
+      const actor = await extractDualAuthActor(req);
+      if (!actor) {
+        return res.status(403).json({
+          error: 'هذه الإحصائيات التفصيلية متاحة لمدير النظام والمفوضين فقط.',
+        });
       }
 
-      const { civilId, pin } = req.body || {};
-      const result = await getDbAdminUserAnalytics(
-        uid
-          ? { uid }
-          : {
-              civilId: typeof civilId === 'string' ? civilId : '',
-              pin: typeof pin === 'string' ? pin : '',
-            }
-      );
+      const result = await getDbAdminUserAnalytics({
+        verifiedAppUserId: actor.profile.id,
+      });
 
       if (!result.authorized || !result.analytics) {
         return res.status(403).json({
@@ -2121,35 +4627,18 @@ ${buildCscSystemKnowledgeDigest()}
       return res.json(result.analytics);
     } catch (error: any) {
       console.error('Failed POST /api/db/users/analytics:', error);
-      return res.status(500).json({ error: error.message || 'تعذر استرجاع إحصائيات المستخدمين حالياً' });
+      return res.status(500).json({ error: 'تعذر استرجاع إحصائيات المستخدمين حالياً' });
     }
   });
 
-  // Registered employees directory (authenticated via Firebase Bearer token OR verified Civil ID + PIN)
+  // Registered employees directory (authenticated via Firebase token, signed session token, or Civil ID + PIN)
   app.post('/api/db/users/directory', async (req, res) => {
     const clientIp = req.ip || req.socket.remoteAddress || 'unknown';
     if (isRateLimited(`employee-directory:${clientIp}`, 40)) {
       return res.status(429).json({ error: 'تم تجاوز الحد المسموح لطلبات دليل الموظفين مؤقتاً.' });
     }
     try {
-      let uid: string | undefined;
-      const authHeader = req.headers.authorization;
-      if (authHeader && authHeader.startsWith('Bearer ')) {
-        try {
-          const decoded = await adminAuth.verifyIdToken(authHeader.split('Bearer ')[1]);
-          uid = decoded.uid;
-        } catch {
-          // Fall back to verified Civil ID + PIN check below
-        }
-      }
-
-      const { civilId, pin, appUserId } = req.body || {};
-      const actor = await resolveDualAuthActor({
-        uid,
-        civilId: typeof civilId === 'string' ? civilId : '',
-        pin: typeof pin === 'string' ? pin : '',
-        appUserId: typeof appUserId === 'string' ? appUserId : '',
-      });
+      const actor = await extractDualAuthActor(req);
 
       if (!actor) {
         return res.status(401).json({
@@ -2172,43 +4661,56 @@ ${buildCscSystemKnowledgeDigest()}
       return res.status(429).json({ error: 'تم تجاوز الحد المسموح لتسجيل النشاط مؤقتاً.' });
     }
     try {
-      let firebaseUid: string | undefined;
-      const authHeader = req.headers.authorization;
-      if (authHeader && authHeader.startsWith('Bearer ')) {
-        try {
-          const decoded = await adminAuth.verifyIdToken(authHeader.split('Bearer ')[1]);
-          firebaseUid = decoded.uid;
-        } catch {
-          // Optional token; proceed with verified appUserId/civilId
-        }
-      }
-
-      const { appUserId, civilId, eventType, section, loginMethod, deviceSummary, details } =
-        req.body || {};
-
-      if (!firebaseUid && !appUserId && !civilId) {
-        return res.status(400).json({ error: 'معرف المستخدم مطلوب لتسجيل النشاط.' });
-      }
-
+      const actor = await extractDualAuthActor(req);
+      const { appUserId, eventType, section, loginMethod, deviceSummary, details } = req.body || {};
       const userAgentFallback = String(req.headers['user-agent'] || '').slice(0, 120);
+      const safeDevice =
+        typeof deviceSummary === 'string' && deviceSummary.trim()
+          ? deviceSummary.trim().slice(0, 140)
+          : userAgentFallback;
+      const safeSection = typeof section === 'string' ? section.trim().slice(0, 80) : undefined;
+      const safeDetails = typeof details === 'string' ? details.trim().slice(0, 240) : undefined;
+
+      if (actor) {
+        // Authenticated caller: always bind activity log to the verified server actor
+        const result = await recordDbUserActivity({
+          firebaseUid: actor.uid,
+          appUserId: actor.profile.id,
+          civilId: actor.profile.civilId,
+          eventType: eventType || 'section_visit',
+          section: safeSection,
+          loginMethod: typeof loginMethod === 'string' ? loginMethod.trim().slice(0, 60) : undefined,
+          deviceSummary: safeDevice,
+          details: safeDetails,
+        });
+        return res.json(result);
+      }
+
+      // Unauthenticated callers may ONLY log anonymous public viewer telemetry (never real employee IDs/civilIds)
+      const isPublicViewerEvent =
+        eventType === 'viewer_visit' || eventType === 'viewer_section';
+      const cleanVisitorId = typeof appUserId === 'string' ? appUserId.trim() : '';
+      const isValidVisitorId = /^visitor_[a-zA-Z0-9_-]{4,48}$/.test(cleanVisitorId);
+
+      if (!isPublicViewerEvent || !isValidVisitorId) {
+        return res.status(401).json({
+          error: 'يتطلب تسجيل نشاط الحسابات المصادقة المسبقة.',
+        });
+      }
+
       const result = await recordDbUserActivity({
-        firebaseUid,
-        appUserId: typeof appUserId === 'string' ? appUserId : undefined,
-        civilId: typeof civilId === 'string' ? civilId : undefined,
-        eventType: eventType || 'section_visit',
-        section: typeof section === 'string' ? section : undefined,
-        loginMethod: typeof loginMethod === 'string' ? loginMethod : undefined,
-        deviceSummary:
-          typeof deviceSummary === 'string' && deviceSummary.trim()
-            ? deviceSummary
-            : userAgentFallback,
-        details: typeof details === 'string' ? details : undefined,
+        appUserId: cleanVisitorId,
+        eventType,
+        section: safeSection || 'home',
+        loginMethod: 'public_viewer',
+        deviceSummary: safeDevice,
+        details: safeDetails || 'مشاهدة وتصفح التطبيق',
       });
 
       return res.json(result);
     } catch (error: any) {
       console.error('Failed POST /api/db/activity/track:', error);
-      return res.status(500).json({ error: error.message || 'تعذر تسجيل نشاط المستخدم حالياً' });
+      return res.status(500).json({ error: 'تعذر تسجيل نشاط المستخدم حالياً' });
     }
   });
 
@@ -2258,6 +4760,7 @@ ${buildCscSystemKnowledgeDigest()}
           canManageUsers: false,
           canManageCirculars: false,
           canManageSchools: false,
+          canAccessSchoolsDb: false,
           canExportBackup: false,
           canApproveTasks: false,
         },
@@ -2349,6 +4852,7 @@ ${buildCscSystemKnowledgeDigest()}
             canManageUsers: false,
             canManageCirculars: false,
             canManageSchools: false,
+            canAccessSchoolsDb: false,
             canExportBackup: false,
             canApproveTasks: false,
           },
@@ -2646,18 +5150,39 @@ ${buildCscSystemKnowledgeDigest()}
   // =========================================================================
   async function extractBackupCaller(req: express.Request): Promise<BackupCallerCredentials> {
     let uid: string | undefined;
+    let verifiedAppUserId: string | undefined;
+
     const authHeader = req.headers.authorization;
     if (authHeader && authHeader.startsWith('Bearer ')) {
-      try {
-        const decoded = await adminAuth.verifyIdToken(authHeader.split('Bearer ')[1]);
-        uid = decoded.uid;
-      } catch {
-        // Fall back to civilId + pin verified against DB
+      const bearerVal = authHeader.slice('Bearer '.length).trim();
+      if (bearerVal.startsWith('app_sess_')) {
+        const verified = verifyAppSessionToken(bearerVal);
+        if (verified) verifiedAppUserId = verified.appUserId;
+      } else {
+        try {
+          const decoded = await adminAuth.verifyIdToken(bearerVal);
+          uid = decoded.uid;
+        } catch {
+          // Fall back to verified session token or civilId + pin verified against DB
+        }
       }
     }
+
+    if (!uid && !verifiedAppUserId) {
+      const sessionHeader =
+        typeof req.headers['x-app-session-token'] === 'string'
+          ? req.headers['x-app-session-token'].trim()
+          : undefined;
+      const verified = verifyAppSessionToken(sessionHeader);
+      if (verified) {
+        verifiedAppUserId = verified.appUserId;
+      }
+    }
+
     const body = req.body || {};
     return {
       uid,
+      verifiedAppUserId,
       civilId: typeof body.civilId === 'string' ? body.civilId : undefined,
       pin: typeof body.pin === 'string' ? body.pin : undefined,
       appUserId: typeof body.appUserId === 'string' ? body.appUserId : undefined,
@@ -2665,6 +5190,10 @@ ${buildCscSystemKnowledgeDigest()}
   }
 
   app.post('/api/db/backups/list', async (req, res) => {
+    const clientIp = req.ip || req.socket.remoteAddress || 'unknown';
+    if (isRateLimited(`backup-list:${clientIp}`, 30)) {
+      return res.status(429).json({ error: 'تم تجاوز الحد المسموح للطلبات مؤقتاً.' });
+    }
     try {
       const caller = await extractBackupCaller(req);
       const result = await listDbBackupSnapshots(caller);
@@ -2677,11 +5206,15 @@ ${buildCscSystemKnowledgeDigest()}
       });
     } catch (error: any) {
       console.error('Failed /api/db/backups/list:', error);
-      return res.status(500).json({ error: error.message || 'تعذر جلب النسخ الاحتياطية السحابية' });
+      return res.status(500).json({ error: 'تعذر جلب النسخ الاحتياطية السحابية' });
     }
   });
 
   app.post('/api/db/backups/create', async (req, res) => {
+    const clientIp = req.ip || req.socket.remoteAddress || 'unknown';
+    if (isRateLimited(`backup-create:${clientIp}`, 20)) {
+      return res.status(429).json({ error: 'تم تجاوز الحد المسموح لإنشاء النسخ مؤقتاً.' });
+    }
     try {
       const caller = await extractBackupCaller(req);
       const {
@@ -2736,11 +5269,15 @@ ${buildCscSystemKnowledgeDigest()}
       });
     } catch (error: any) {
       console.error('Failed /api/db/backups/create:', error);
-      return res.status(500).json({ error: error.message || 'تعذر حفظ النسخة الاحتياطية في القاعدة' });
+      return res.status(500).json({ error: 'تعذر حفظ النسخة الاحتياطية في القاعدة' });
     }
   });
 
   app.post('/api/db/backups/get', async (req, res) => {
+    const clientIp = req.ip || req.socket.remoteAddress || 'unknown';
+    if (isRateLimited(`backup-get:${clientIp}`, 30)) {
+      return res.status(429).json({ error: 'تم تجاوز الحد المسموح للطلبات مؤقتاً.' });
+    }
     try {
       const caller = await extractBackupCaller(req);
       const snapshotId = String(req.body?.snapshotId || '').trim();
@@ -2760,11 +5297,15 @@ ${buildCscSystemKnowledgeDigest()}
       return res.json({ snapshot: result.snapshot });
     } catch (error: any) {
       console.error('Failed /api/db/backups/get:', error);
-      return res.status(500).json({ error: error.message || 'تعذر جلب تفاصيل النسخة الاحتياطية' });
+      return res.status(500).json({ error: 'تعذر جلب تفاصيل النسخة الاحتياطية' });
     }
   });
 
   app.post('/api/db/backups/delete', async (req, res) => {
+    const clientIp = req.ip || req.socket.remoteAddress || 'unknown';
+    if (isRateLimited(`backup-delete:${clientIp}`, 20)) {
+      return res.status(429).json({ error: 'تم تجاوز الحد المسموح للطلبات مؤقتاً.' });
+    }
     try {
       const caller = await extractBackupCaller(req);
       const snapshotId = String(req.body?.snapshotId || '').trim();
@@ -2784,7 +5325,7 @@ ${buildCscSystemKnowledgeDigest()}
       return res.json({ ok: true, deleted: result.deleted });
     } catch (error: any) {
       console.error('Failed /api/db/backups/delete:', error);
-      return res.status(500).json({ error: error.message || 'تعذر حذف النسخة الاحتياطية' });
+      return res.status(500).json({ error: 'تعذر حذف النسخة الاحتياطية' });
     }
   });
 
@@ -2813,11 +5354,9 @@ ${buildCscSystemKnowledgeDigest()}
     }
 
     try {
-      const { civilId, localUserHint } = req.body || {};
+      const { civilId } = req.body || {};
       const result = await checkCivilIdRecoveryEligibility({
         civilId: String(civilId || ''),
-        localUserHint:
-          localUserHint && typeof localUserHint === 'object' ? localUserHint : undefined,
       });
 
       if (!result.ok) {
@@ -2828,7 +5367,7 @@ ${buildCscSystemKnowledgeDigest()}
     } catch (error: any) {
       console.error('Failed /api/auth/recovery/check-civil:', error);
       return res.status(500).json({
-        error: error.message || 'تعذر التحقق من الرقم المدني والبريد المسجل حالياً.',
+        error: 'تعذر التحقق من الرقم المدني والبريد المسجل حالياً.',
       });
     }
   });
@@ -2849,7 +5388,6 @@ ${buildCscSystemKnowledgeDigest()}
         recoveryTicketToken,
         channel,
         purpose,
-        localUserHint,
       } = req.body || {};
       const resolvedChannel =
         channel === 'whatsapp' || channel === 'phone' || channel === 'email'
@@ -2863,8 +5401,6 @@ ${buildCscSystemKnowledgeDigest()}
           typeof recoveryTicketToken === 'string' ? recoveryTicketToken : '',
         channel: resolvedChannel,
         purpose: purpose === 'login_2fa' ? 'login_2fa' : 'forgot_pin',
-        localUserHint:
-          localUserHint && typeof localUserHint === 'object' ? localUserHint : undefined,
       });
 
       if (!result.ok) {
@@ -2875,7 +5411,7 @@ ${buildCscSystemKnowledgeDigest()}
     } catch (error: any) {
       console.error('Failed /api/auth/whatsapp-otp/request:', error);
       return res.status(500).json({
-        error: error.message || 'تعذر إصدار رمز التحقق حالياً.',
+        error: 'تعذر إصدار رمز التحقق حالياً.',
       });
     }
   });
@@ -2902,11 +5438,19 @@ ${buildCscSystemKnowledgeDigest()}
         });
       }
 
-      return res.json(result);
+      const sessionToken =
+        result.purpose === 'login_2fa' && result.user?.id
+          ? signAppSessionToken({ appUserId: result.user.id, civilId: result.user.civilId })
+          : undefined;
+
+      return res.json({
+        ...result,
+        ...(sessionToken ? { sessionToken } : {}),
+      });
     } catch (error: any) {
       console.error('Failed /api/auth/whatsapp-otp/verify:', error);
       return res.status(500).json({
-        error: error.message || 'تعذر التحقق من الرمز حالياً.',
+        error: 'تعذر التحقق من الرمز حالياً.',
       });
     }
   });
@@ -2931,11 +5475,18 @@ ${buildCscSystemKnowledgeDigest()}
         return res.status(result.statusCode || 400).json({ error: result.error });
       }
 
-      return res.json(result);
+      const sessionToken = result.user?.id
+        ? signAppSessionToken({ appUserId: result.user.id, civilId: result.user.civilId })
+        : undefined;
+
+      return res.json({
+        ...result,
+        ...(sessionToken ? { sessionToken } : {}),
+      });
     } catch (error: any) {
       console.error('Failed /api/auth/whatsapp-otp/reset-pin:', error);
       return res.status(500).json({
-        error: error.message || 'تعذر حفظ الرقم السري الجديد في قاعدة البيانات حالياً.',
+        error: 'تعذر حفظ الرقم السري الجديد في قاعدة البيانات حالياً.',
       });
     }
   });
@@ -3526,21 +6077,35 @@ ${buildCscSystemKnowledgeDigest()}
 
   // Health check & Live App Version endpoints
   app.get('/api/health', (_req, res) => {
+    res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate');
     res.json({
       status: 'ok',
       service: 'moe-injaz-ai-engine',
       version: APP_VERSION,
+      buildId: SERVER_BUILD_ID,
       timestamp: new Date().toISOString(),
     });
   });
 
-  app.get('/api/app/version', (_req, res) => {
+  app.get('/api/app/version', (req, res) => {
     res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, proxy-revalidate');
     res.setHeader('Pragma', 'no-cache');
     res.setHeader('Expires', '0');
     const effectiveOfficialUrl = activeCustomOfficialWebUrl || APP_OFFICIAL_WEB_URL;
+    const reqHost = String(req.headers['x-forwarded-host'] || req.headers.host || '')
+      .split(',')[0]
+      .trim()
+      .toLowerCase();
+    const integrityProof = crypto
+      .createHash('sha256')
+      .update(`${APP_COPYRIGHT_ID}|${APP_VERSION}|${SERVER_BUILD_ID}|${reqHost}`)
+      .digest('hex')
+      .slice(0, 24);
     res.json({
       version: APP_VERSION,
+      buildId: SERVER_BUILD_ID,
+      copyrightId: APP_COPYRIGHT_ID,
+      integrityProof,
       releaseTag: APP_RELEASE_TAG,
       releaseDate: APP_RELEASE_DATE,
       serverStartedAt: SERVER_STARTED_AT,
@@ -3552,43 +6117,21 @@ ${buildCscSystemKnowledgeDigest()}
     });
   });
 
-  // Verify System Administrator permission via Firebase token or verified Civil ID + PIN
+  // Verify System Administrator permission strictly via server-verified dual auth (no hardcoded fallback PIN)
   const verifyAdminForAppConfig = async (req: express.Request): Promise<boolean> => {
-    let uid: string | undefined;
-    const authHeader = req.headers.authorization;
-    if (authHeader && authHeader.startsWith('Bearer ')) {
-      try {
-        const decoded = await adminAuth.verifyIdToken(authHeader.split('Bearer ')[1]);
-        uid = decoded.uid;
-      } catch {
-        // Fall back to Civil ID + PIN check
-      }
-    }
-
-    const { civilId, pin } = req.body || {};
-    const cleanCivil = typeof civilId === 'string' ? civilId.replace(/\D/g, '') : '';
-    const cleanPin = typeof pin === 'string' ? pin.trim() : '';
-
     try {
-      const result = await getDbAdminUserAnalytics(
-        uid
-          ? { uid }
-          : {
-              civilId: cleanCivil,
-              pin: cleanPin,
-            }
-      );
-      return Boolean(result.authorized);
+      const actor = await extractDualAuthActor(req);
+      return Boolean(actor && (actor.canManageUsers || actor.canManageDataAcrossUsers));
     } catch {
-      // Fallback only when database is offline in standalone dev mode
-      if (isPermanentRootAdmin({ civilId: cleanCivil }) && cleanPin === '1234') {
-        return true;
-      }
       return false;
     }
   };
 
   app.put('/api/app/official-url', async (req, res) => {
+    const clientIp = req.ip || req.socket.remoteAddress || 'unknown';
+    if (isRateLimited(`official-url:${clientIp}`, 15)) {
+      return res.status(429).json({ error: 'تم تجاوز الحد المسموح للطلبات مؤقتاً.' });
+    }
     try {
       const authorized = await verifyAdminForAppConfig(req);
       if (!authorized) {
@@ -3616,13 +6159,18 @@ ${buildCscSystemKnowledgeDigest()}
         isCustomOfficialWebUrl: Boolean(activeCustomOfficialWebUrl),
       });
     } catch (error: any) {
+      console.error('Failed PUT /api/app/official-url:', error);
       return res.status(500).json({
-        error: error?.message || 'تعذر حفظ رابط التطبيق الرسمي على الخادم.',
+        error: 'تعذر حفظ رابط التطبيق الرسمي على الخادم.',
       });
     }
   });
 
   app.delete('/api/app/official-url', async (req, res) => {
+    const clientIp = req.ip || req.socket.remoteAddress || 'unknown';
+    if (isRateLimited(`official-url:${clientIp}`, 15)) {
+      return res.status(429).json({ error: 'تم تجاوز الحد المسموح للطلبات مؤقتاً.' });
+    }
     try {
       const authorized = await verifyAdminForAppConfig(req);
       if (!authorized) {
@@ -3639,8 +6187,138 @@ ${buildCscSystemKnowledgeDigest()}
         isCustomOfficialWebUrl: false,
       });
     } catch (error: any) {
+      console.error('Failed DELETE /api/app/official-url:', error);
       return res.status(500).json({
-        error: error?.message || 'تعذر استعادة الرابط الافتراضي على الخادم.',
+        error: 'تعذر استعادة الرابط الافتراضي على الخادم.',
+      });
+    }
+  });
+
+  // Live Official Academic Calendar Sync Proxy (strictly allowlisted upstream endpoint with TTL cache)
+  const OFFICIAL_CALENDAR_API_URL = 'https://moewebsitev2.azurewebsites.net/Pages/LoadCalendarNew';
+  const OFFICIAL_CALENDAR_PAGE_URL = 'https://moewebsitev2.azurewebsites.net/pages/calendar';
+  const CALENDAR_CACHE_TTL_MS = 30 * 60 * 1000;
+  const CALENDAR_REFRESH_COOLDOWN_MS = 20 * 1000;
+  let officialCalendarCache: {
+    events: Array<{ id: string; title: string; fromDate: string; toDate: string }>;
+    syncedAt: string;
+    fetchedAtMs: number;
+  } | null = null;
+
+  app.get('/api/official-calendar', async (req, res) => {
+    const forceRefresh = req.query.refresh === '1' || req.query.refresh === 'true';
+    const nowMs = Date.now();
+
+    if (
+      officialCalendarCache &&
+      (!forceRefresh
+        ? nowMs - officialCalendarCache.fetchedAtMs < CALENDAR_CACHE_TTL_MS
+        : nowMs - officialCalendarCache.fetchedAtMs < CALENDAR_REFRESH_COOLDOWN_MS)
+    ) {
+      return res.json({
+        ok: true,
+        sourceUrl: OFFICIAL_CALENDAR_PAGE_URL,
+        syncedAt: officialCalendarCache.syncedAt,
+        count: officialCalendarCache.events.length,
+        isLive: true,
+        cached: true,
+        events: officialCalendarCache.events,
+      });
+    }
+
+    try {
+      const upstreamRes = await fetch(OFFICIAL_CALENDAR_API_URL, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Accept: 'application/json',
+          'User-Agent': 'AlAsimaInjazPortal/1.0',
+        },
+        body: '{}',
+        signal: AbortSignal.timeout(10000),
+      });
+
+      if (!upstreamRes.ok) {
+        throw new Error(`Upstream HTTP ${upstreamRes.status}`);
+      }
+
+      const rawJson: unknown = await upstreamRes.json();
+      if (!Array.isArray(rawJson)) {
+        throw new Error('Unexpected calendar payload format');
+      }
+
+      const sanitizedEvents: Array<{
+        id: string;
+        title: string;
+        fromDate: string;
+        toDate: string;
+      }> = [];
+      const seenKeys = new Set<string>();
+      const isoDateRe = /^\d{4}-\d{2}-\d{2}$/;
+
+      for (let i = 0; i < Math.min(rawJson.length, 500); i += 1) {
+        const entry = rawJson[i] as Record<string, unknown> | null;
+        if (!entry || typeof entry !== 'object') continue;
+        const rawTitle = typeof entry.Event === 'string' ? entry.Event : '';
+        const cleanTitle = rawTitle
+          .replace(/<[^>]*>/g, '')
+          .replace(/[\u0000-\u001F\u007F]/g, ' ')
+          .replace(/\s+/g, ' ')
+          .trim()
+          .slice(0, 400);
+        const rawFrom = typeof entry.FromdateStr === 'string' ? entry.FromdateStr.trim() : '';
+        const rawTo = typeof entry.TodateStr === 'string' ? entry.TodateStr.trim() : rawFrom;
+
+        if (!cleanTitle || !isoDateRe.test(rawFrom)) continue;
+        const safeTo = isoDateRe.test(rawTo) && rawTo >= rawFrom ? rawTo : rawFrom;
+        const dedupeKey = `${rawFrom}|${safeTo}|${cleanTitle}`;
+        if (seenKeys.has(dedupeKey)) continue;
+        seenKeys.add(dedupeKey);
+
+        sanitizedEvents.push({
+          id: `moe-${sanitizedEvents.length + 1}-${rawFrom}`,
+          title: cleanTitle,
+          fromDate: rawFrom,
+          toDate: safeTo,
+        });
+      }
+
+      if (sanitizedEvents.length > 0) {
+        const syncedAt = new Date().toISOString();
+        officialCalendarCache = {
+          events: sanitizedEvents,
+          syncedAt,
+          fetchedAtMs: nowMs,
+        };
+        return res.json({
+          ok: true,
+          sourceUrl: OFFICIAL_CALENDAR_PAGE_URL,
+          syncedAt,
+          count: sanitizedEvents.length,
+          isLive: true,
+          cached: false,
+          events: sanitizedEvents,
+        });
+      }
+
+      throw new Error('Empty upstream calendar response');
+    } catch {
+      if (officialCalendarCache) {
+        return res.json({
+          ok: true,
+          sourceUrl: OFFICIAL_CALENDAR_PAGE_URL,
+          syncedAt: officialCalendarCache.syncedAt,
+          count: officialCalendarCache.events.length,
+          isLive: true,
+          cached: true,
+          events: officialCalendarCache.events,
+        });
+      }
+      return res.status(503).json({
+        ok: false,
+        sourceUrl: OFFICIAL_CALENDAR_PAGE_URL,
+        isLive: false,
+        events: [],
       });
     }
   });
@@ -3658,6 +6336,79 @@ ${buildCscSystemKnowledgeDigest()}
     return res.status(404).send('Privacy policy page not found.');
   });
 
+  // Public standalone Support & Help Center route (accessible without login for Apple App Store Support URL)
+  app.get(['/support', '/help', '/support.html'], (_req, res) => {
+    const prodFile = path.resolve(__dirname, 'dist', 'support.html');
+    const devFile = path.resolve(__dirname, 'public', 'support.html');
+    const targetFile =
+      process.env.NODE_ENV === 'production' && fs.existsSync(prodFile) ? prodFile : devFile;
+    if (fs.existsSync(targetFile)) {
+      res.setHeader('Content-Type', 'text/html; charset=utf-8');
+      return res.sendFile(targetFile);
+    }
+    return res.status(404).send('Support page not found.');
+  });
+
+  // Real Server Web Push (VAPID) routes & background Kuwait-time smartwatch scheduler
+  registerSmartwatchPushRoutes(app, isRateLimited);
+
+  // Direct RFC 5545 (.ics) Calendar endpoint for Garmin Fenix 7 (Calendar Glance), Apple Watch, Wear OS & Galaxy Watch
+  app.get('/api/smartwatch/alerts.ics', (req, res) => {
+    const clientIp = req.ip || req.socket.remoteAddress || 'unknown';
+    if (isRateLimited(`ics:${clientIp}`, 60)) {
+      return res.status(429).type('text/plain; charset=utf-8').send('Too many calendar requests.');
+    }
+    const pickHHMM = (raw: unknown, fallback: string): string =>
+      typeof raw === 'string' && /^\d{2}:\d{2}$/.test(raw) ? raw : fallback;
+    const pickLead = (raw: unknown, fallback: WatchLeadMinutes): WatchLeadMinutes => {
+      const n = Number(raw);
+      return n === 0 || n === 5 || n === 10 || n === 15 ? n : fallback;
+    };
+
+    const mode =
+      req.query.mode === 'weekly'
+        ? 'weekly'
+        : req.query.mode === 'quick_test'
+          ? 'quick_test'
+          : 'today';
+    const shiftLabel =
+      typeof req.query.shift === 'string' && req.query.shift.trim()
+        ? req.query.shift.trim().slice(0, 80)
+        : 'دوام منظومة إنجاز';
+    const watchName =
+      typeof req.query.watch === 'string' && req.query.watch.trim()
+        ? req.query.watch.trim().slice(0, 32)
+        : undefined;
+
+    const ics = buildSmartwatchIcsContent({
+      mode,
+      shiftLabel,
+      watchName,
+      checkInEnabled: req.query.ci !== '0',
+      checkInTime24: pickHHMM(req.query.ciTime, '07:00'),
+      checkInGraceWarnEnabled: req.query.ciGrace !== '0',
+      presenceEnabled: req.query.pr !== '0',
+      presenceStart24: pickHHMM(req.query.prStart, '09:01'),
+      presenceEnd24: pickHHMM(req.query.prEnd, '10:00'),
+      presenceLeadMinutes: pickLead(req.query.prLead, 10),
+      checkOutEnabled: req.query.co !== '0',
+      checkOutTime24: pickHHMM(req.query.coTime, '13:15'),
+      checkOutLeadMinutes: pickLead(req.query.coLead, 10),
+    });
+
+    const filename =
+      mode === 'quick_test'
+        ? 'injaz-garmin-quick-test.ics'
+        : mode === 'weekly'
+          ? 'injaz-smartwatch-weekly-alerts.ics'
+          : 'injaz-smartwatch-today-alerts.ics';
+    const disposition = req.query.download === '1' ? 'attachment' : 'inline';
+    res.setHeader('Content-Type', 'text/calendar; charset=utf-8');
+    res.setHeader('Content-Disposition', `${disposition}; filename="${filename}"`);
+    res.setHeader('Cache-Control', 'no-store');
+    return res.status(200).send(ics);
+  });
+
   // Digital Asset Links for PWABuilder / Google Play Trusted Web Activity (TWA)
   app.get('/.well-known/assetlinks.json', (_req, res) => {
     const prodFile = path.resolve(__dirname, 'dist', '.well-known', 'assetlinks.json');
@@ -3672,21 +6423,351 @@ ${buildCscSystemKnowledgeDigest()}
     return res.status(404).json([]);
   });
 
+  // Standalone iOS WebClip Configuration Profile (.mobileconfig) — wraps the canonical app URL
+  // into a full-screen standalone Home Screen icon with zero Safari address bar
+  const CANONICAL_WRAPPER_URL =
+    'https://ais-pre-grevaiqqtcpuqpcfgzppeh-556947663162.europe-west2.run.app';
+  const CANONICAL_WRAPPER_HOST =
+    'ais-pre-grevaiqqtcpuqpcfgzppeh-556947663162.europe-west2.run.app';
+
+  app.get('/api/app-wrapper/ios.mobileconfig', (_req, res) => {
+    try {
+      const prodIcon = path.resolve(__dirname, 'dist', 'apple-touch-icon.png');
+      const devIcon = path.resolve(__dirname, 'public', 'apple-touch-icon.png');
+      const iconPath = fs.existsSync(prodIcon) ? prodIcon : devIcon;
+      const iconBase64 = fs.existsSync(iconPath)
+        ? fs.readFileSync(iconPath).toString('base64')
+        : '';
+
+      const iconBlock = iconBase64
+        ? `      <key>Icon</key>\n      <data>${iconBase64}</data>\n`
+        : '';
+
+      const mobileconfigXml = `<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>PayloadContent</key>
+  <array>
+    <dict>
+      <key>FullScreen</key>
+      <true/>
+${iconBlock}      <key>IgnoreManifestScope</key>
+      <false/>
+      <key>IsRemovable</key>
+      <true/>
+      <key>Label</key>
+      <string>إنجاز</string>
+      <key>PayloadDescription</key>
+      <string>تطبيق منظومة إنجاز بالعاصمة بوضع الشاشة الكاملة المستقل</string>
+      <key>PayloadDisplayName</key>
+      <string>منظومة إنجاز | العاصمة</string>
+      <key>PayloadIdentifier</key>
+      <string>app.injaz.alasimah.webclip</string>
+      <key>PayloadType</key>
+      <string>com.apple.webClip.managed</string>
+      <key>PayloadUUID</key>
+      <string>9B63E2F4-4A1E-4D88-9F42-0F2C1C51A101</string>
+      <key>PayloadVersion</key>
+      <integer>1</integer>
+      <key>Precomposed</key>
+      <true/>
+      <key>URL</key>
+      <string>${CANONICAL_WRAPPER_URL}/</string>
+    </dict>
+  </array>
+  <key>PayloadDescription</key>
+  <string>تغليف وتثبيت تطبيق منظومة إنجاز على الشاشة الرئيسية للآيفون والآيباد بدون شريط المتصفح</string>
+  <key>PayloadDisplayName</key>
+  <string>منظومة إنجاز | العاصمة</string>
+  <key>PayloadIdentifier</key>
+  <string>app.injaz.alasimah.profile</string>
+  <key>PayloadOrganization</key>
+  <string>منظومة إنجاز · العاصمة</string>
+  <key>PayloadRemovalDisallowed</key>
+  <false/>
+  <key>PayloadType</key>
+  <string>Configuration</string>
+  <key>PayloadUUID</key>
+  <string>9B63E2F4-4A1E-4D88-9F42-0F2C1C51A100</string>
+  <key>PayloadVersion</key>
+  <integer>1</integer>
+</dict>
+</plist>
+`;
+
+      res.setHeader('Content-Type', 'application/x-apple-aspen-config; charset=utf-8');
+      res.setHeader('Content-Disposition', 'attachment; filename="injaz-app.mobileconfig"');
+      res.setHeader('Cache-Control', 'public, max-age=3600');
+      return res.status(200).send(mobileconfigXml);
+    } catch (err) {
+      console.error('Failed to build iOS mobileconfig wrapper:', err);
+      return res.status(500).json({ error: 'تعذر تجهيز ملف تغليف الآيفون حالياً' });
+    }
+  });
+
+  // Android Trusted Web Activity (TWA / Bubblewrap) wrapper configuration
+  app.get('/api/app-wrapper/twa-manifest.json', (_req, res) => {
+    const twaManifest = {
+      packageId: 'app.injaz.alasimah.twa',
+      host: CANONICAL_WRAPPER_HOST,
+      name: 'إنجاز | العاصمة',
+      launcherName: 'إنجاز',
+      display: 'standalone',
+      themeColor: '#059669',
+      themeColorDark: '#0f172a',
+      navigationColor: '#0f172a',
+      navigationColorDark: '#0f172a',
+      backgroundColor: '#0f172a',
+      enableNotifications: true,
+      startUrl: '/',
+      iconUrl: `${CANONICAL_WRAPPER_URL}/pwa-512x512.png`,
+      maskableIconUrl: `${CANONICAL_WRAPPER_URL}/pwa-maskable-512x512.png`,
+      webManifestUrl: `${CANONICAL_WRAPPER_URL}/manifest.webmanifest`,
+      fallbackType: 'customtabs',
+      orientation: 'portrait',
+      appVersionName: APP_VERSION,
+      appVersionCode: 435,
+    };
+
+    res.setHeader('Content-Type', 'application/json; charset=utf-8');
+    res.setHeader('Content-Disposition', 'attachment; filename="twa-manifest.json"');
+    res.setHeader('Cache-Control', 'public, max-age=3600');
+    return res.status(200).send(JSON.stringify(twaManifest, null, 2));
+  });
+
+  // Live Weather & Midday/Afternoon (12:00-15:00) Temperature Forecast API (Open-Meteo)
+  const weatherCache = new Map<string, { ts: number; data: Record<string, unknown> }>();
+  const WEATHER_CACHE_TTL_MS = 10 * 60 * 1000;
+
+  app.get('/api/weather', async (req, res) => {
+    try {
+      const rawLat = Number(req.query.lat ?? 29.3759);
+      const rawLon = Number(req.query.lon ?? 47.9774);
+      const lat = Number.isFinite(rawLat) && rawLat >= -90 && rawLat <= 90 ? rawLat : 29.3759;
+      const lon = Number.isFinite(rawLon) && rawLon >= -180 && rawLon <= 180 ? rawLon : 47.9774;
+      const areaId = String(req.query.areaId || 'asimah').trim().slice(0, 40);
+      const areaNameAr = String(req.query.nameAr || 'العاصمة').trim().slice(0, 60);
+      const areaNameEn = String(req.query.nameEn || 'Al-Asimah (Capital)').trim().slice(0, 60);
+
+      const cacheKey = `${lat.toFixed(2)},${lon.toFixed(2)}`;
+      const cached = weatherCache.get(cacheKey);
+      if (cached && Date.now() - cached.ts < WEATHER_CACHE_TTL_MS) {
+        return res.json({
+          ok: true,
+          data: {
+            ...cached.data,
+            areaId,
+            areaNameAr,
+            areaNameEn,
+          },
+        });
+      }
+
+      const meteoUrl = new URL('https://api.open-meteo.com/v1/forecast');
+      meteoUrl.searchParams.set('latitude', lat.toFixed(4));
+      meteoUrl.searchParams.set('longitude', lon.toFixed(4));
+      meteoUrl.searchParams.set('timezone', 'Asia/Kuwait');
+      meteoUrl.searchParams.set('forecast_days', '1');
+      meteoUrl.searchParams.set(
+        'current',
+        'temperature_2m,relative_humidity_2m,apparent_temperature,is_day,weather_code,wind_speed_10m'
+      );
+      meteoUrl.searchParams.set(
+        'hourly',
+        'temperature_2m,apparent_temperature,relative_humidity_2m,weather_code,wind_speed_10m,uv_index'
+      );
+      meteoUrl.searchParams.set('daily', 'temperature_2m_max,temperature_2m_min');
+
+      const controller = new AbortController();
+      const timeout = setTimeout(() => controller.abort(), 7000);
+      const upstream = await fetch(meteoUrl.toString(), {
+        signal: controller.signal,
+        headers: { Accept: 'application/json' },
+      }).finally(() => clearTimeout(timeout));
+
+      if (!upstream.ok) {
+        return res.status(503).json({
+          ok: false,
+          error: 'تعذر جلب بيانات الطقس المباشرة حالياً',
+        });
+      }
+
+      const payload = (await upstream.json()) as {
+        current?: {
+          temperature_2m?: number;
+          apparent_temperature?: number;
+          relative_humidity_2m?: number;
+          wind_speed_10m?: number;
+          weather_code?: number;
+          is_day?: number;
+        };
+        daily?: {
+          temperature_2m_max?: number[];
+          temperature_2m_min?: number[];
+        };
+        hourly?: {
+          time?: string[];
+          temperature_2m?: number[];
+          apparent_temperature?: number[];
+          relative_humidity_2m?: number[];
+          weather_code?: number[];
+          wind_speed_10m?: number[];
+          uv_index?: number[];
+        };
+      };
+
+      const times = payload.hourly?.time || [];
+      const temps = payload.hourly?.temperature_2m || [];
+      const feels = payload.hourly?.apparent_temperature || [];
+      const hums = payload.hourly?.relative_humidity_2m || [];
+      const codes = payload.hourly?.weather_code || [];
+      const winds = payload.hourly?.wind_speed_10m || [];
+      const uvs = payload.hourly?.uv_index || [];
+
+      const afternoonHours = [12, 13, 14, 15];
+      const slots: Array<{
+        hour: number;
+        timeIso: string;
+        tempC: number;
+        feelsLikeC: number;
+        weatherCode: number;
+        humidity: number;
+        windKmh: number;
+        uvIndex: number;
+      }> = [];
+
+      for (let i = 0; i < times.length; i++) {
+        const timeIso = times[i];
+        const hourPart = Number.parseInt(timeIso.slice(11, 13), 10);
+        if (afternoonHours.includes(hourPart)) {
+          slots.push({
+            hour: hourPart,
+            timeIso,
+            tempC: Number(temps[i] ?? payload.current?.temperature_2m ?? 30),
+            feelsLikeC: Number(feels[i] ?? temps[i] ?? 30),
+            weatherCode: Number(codes[i] ?? payload.current?.weather_code ?? 0),
+            humidity: Math.round(Number(hums[i] ?? payload.current?.relative_humidity_2m ?? 35)),
+            windKmh: Math.round(Number(winds[i] ?? payload.current?.wind_speed_10m ?? 12)),
+            uvIndex: Math.round(Number(uvs[i] ?? 5) * 10) / 10,
+          });
+        }
+      }
+
+      const currentTemp = Number(payload.current?.temperature_2m ?? slots[0]?.tempC ?? 28);
+      const currentFeels = Number(payload.current?.apparent_temperature ?? currentTemp);
+      const currentHumidity = Math.round(Number(payload.current?.relative_humidity_2m ?? 35));
+      const currentWind = Math.round(Number(payload.current?.wind_speed_10m ?? 12));
+      const currentCode = Number(payload.current?.weather_code ?? 0);
+      const isDay = Number(payload.current?.is_day ?? 1) === 1;
+
+      // Determine current hour UV index in Kuwait
+      const kuwaitHour = Number.parseInt(
+        new Intl.DateTimeFormat('en-US', {
+          timeZone: 'Asia/Kuwait',
+          hour: '2-digit',
+          hour12: false,
+        }).format(new Date()),
+        10
+      );
+      const currentUv =
+        Number.isFinite(kuwaitHour) && uvs[kuwaitHour % 24] !== undefined
+          ? Math.round(Number(uvs[kuwaitHour % 24]) * 10) / 10
+          : slots[0]?.uvIndex ?? 0;
+
+      const peakSlot =
+        slots.reduce(
+          (best, cur) => (cur.tempC > best.tempC ? cur : best),
+          slots[0] || {
+            hour: 14,
+            timeIso: '',
+            tempC: currentTemp,
+            feelsLikeC: currentFeels,
+            weatherCode: currentCode,
+            humidity: currentHumidity,
+            windKmh: currentWind,
+            uvIndex: currentUv,
+          }
+        );
+
+      const avgTempC =
+        slots.length > 0
+          ? Math.round((slots.reduce((sum, s) => sum + s.tempC, 0) / slots.length) * 10) / 10
+          : currentTemp;
+      const humidityAvg =
+        slots.length > 0
+          ? Math.round(slots.reduce((sum, s) => sum + s.humidity, 0) / slots.length)
+          : currentHumidity;
+      const uvPeak =
+        slots.length > 0 ? Math.max(...slots.map((s) => s.uvIndex)) : currentUv;
+      const windPeakKmh =
+        slots.length > 0 ? Math.max(...slots.map((s) => s.windKmh)) : currentWind;
+
+      const normalized = {
+        areaId,
+        areaNameAr,
+        areaNameEn,
+        lat,
+        lon,
+        fetchedAt: new Date().toISOString(),
+        current: {
+          tempC: Math.round(currentTemp * 10) / 10,
+          feelsLikeC: Math.round(currentFeels * 10) / 10,
+          humidity: currentHumidity,
+          windKmh: currentWind,
+          weatherCode: currentCode,
+          isDay,
+          uvIndex: currentUv,
+        },
+        daily: {
+          maxTempC: Math.round(Number(payload.daily?.temperature_2m_max?.[0] ?? peakSlot.tempC) * 10) / 10,
+          minTempC: Math.round(Number(payload.daily?.temperature_2m_min?.[0] ?? Math.max(8, currentTemp - 9)) * 10) / 10,
+        },
+        afternoon: {
+          peakTempC: Math.round(peakSlot.tempC * 10) / 10,
+          peakFeelsLikeC: Math.round(peakSlot.feelsLikeC * 10) / 10,
+          avgTempC,
+          peakHour: peakSlot.hour,
+          weatherCode: peakSlot.weatherCode,
+          uvPeak,
+          humidityAvg,
+          windPeakKmh,
+          slots,
+        },
+      };
+
+      weatherCache.set(cacheKey, { ts: Date.now(), data: normalized });
+      res.setHeader('Cache-Control', 'public, max-age=300');
+      return res.status(200).json({ ok: true, data: normalized });
+    } catch (err) {
+      console.error('[Weather API Error]', err);
+      return res.status(503).json({
+        ok: false,
+        error: 'تعذر الاتصال بخدمة الطقس حالياً',
+      });
+    }
+  });
+
   // PWABuilder-friendly open headers for manifest, service worker, icons & screenshots
   app.use((req, res, next) => {
     if (
       req.path === '/manifest.webmanifest' ||
       req.path === '/manifest.json' ||
       req.path === '/sw.js' ||
+      req.path === '/registerSW.js' ||
       req.path.startsWith('/pwa-') ||
       req.path.startsWith('/screenshots/') ||
       req.path === '/apple-touch-icon.png' ||
       req.path === '/icon.svg'
     ) {
       res.setHeader('Access-Control-Allow-Origin', '*');
-      if (req.path === '/sw.js') {
+      if (req.path === '/sw.js' || req.path === '/registerSW.js') {
         res.setHeader('Service-Worker-Allowed', '/');
-        res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
+        res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate, proxy-revalidate');
+        res.setHeader('Pragma', 'no-cache');
+        res.setHeader('Expires', '0');
+      } else if (req.path === '/manifest.webmanifest' || req.path === '/manifest.json') {
+        res.setHeader('Cache-Control', 'no-cache, must-revalidate');
       }
     }
     next();
@@ -3694,6 +6775,18 @@ ${buildCscSystemKnowledgeDigest()}
 
   // Dev server with Vite middlewares / Production static build
   if (process.env.NODE_ENV !== 'production') {
+    app.use((req, res, next) => {
+      if (
+        req.path.startsWith('/assets/optimized/') ||
+        req.path.startsWith('/assets/aistudio/') ||
+        req.path.startsWith('/pwa-') ||
+        req.path === '/apple-touch-icon.png' ||
+        req.path === '/icon.svg'
+      ) {
+        res.setHeader('Cache-Control', 'public, max-age=604800, stale-while-revalidate=86400');
+      }
+      next();
+    });
     const vite = await createViteServer({
       server: {
         middlewareMode: true,
@@ -3707,22 +6800,50 @@ ${buildCscSystemKnowledgeDigest()}
       const manifestPath = path.resolve(__dirname, 'dist', 'manifest.webmanifest');
       if (fs.existsSync(manifestPath)) {
         res.setHeader('Content-Type', 'application/manifest+json; charset=utf-8');
+        res.setHeader('Cache-Control', 'no-cache, must-revalidate');
         return res.sendFile(manifestPath);
       }
       return res.status(404).end();
     });
     app.use(
       express.static(path.resolve(__dirname, 'dist'), {
+        etag: true,
+        lastModified: true,
         setHeaders: (res, filePath) => {
           if (filePath.endsWith('.webmanifest')) {
             res.setHeader('Content-Type', 'application/manifest+json; charset=utf-8');
             res.setHeader('Access-Control-Allow-Origin', '*');
+            res.setHeader('Cache-Control', 'no-cache, must-revalidate');
+          } else if (filePath.includes(`${path.sep}assets${path.sep}`)) {
+            res.setHeader('Cache-Control', 'public, max-age=31536000, immutable');
+          } else if (
+            filePath.endsWith('index.html') ||
+            filePath.endsWith('sw.js') ||
+            filePath.endsWith('registerSW.js')
+          ) {
+            res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate, proxy-revalidate');
+            res.setHeader('Pragma', 'no-cache');
+            res.setHeader('Expires', '0');
+          } else {
+            res.setHeader('Cache-Control', 'public, max-age=86400');
           }
         },
       })
     );
-    app.get('*', (_req, res) => {
-      res.sendFile(path.resolve(__dirname, 'dist', 'index.html'));
+    app.get('*', (req, res) => {
+      if (
+        req.path.startsWith('/assets/') ||
+        /\.(?:js|mjs|css|map|json|webmanifest|png|jpe?g|webp|svg|ico|woff2?|ttf|pdf)$/i.test(
+          req.path
+        )
+      ) {
+        res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
+        return res.status(404).type('text/plain').send('Asset not found');
+      }
+      res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate, proxy-revalidate');
+      res.setHeader('Pragma', 'no-cache');
+      res.setHeader('Expires', '0');
+      return res.sendFile(path.resolve(__dirname, 'dist', 'index.html'));
     });
   }
 

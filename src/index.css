@@ -3,78 +3,347 @@
 @custom-variant dark (&:where(.dark, .dark *));
 
 @layer base {
+  html,
+  body {
+    overflow-x: clip;
+    -webkit-text-size-adjust: 100%;
+    scroll-behavior: smooth;
+  }
+
   body {
     font-family: 'Cairo', 'Tajawal', system-ui, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
     -webkit-tap-highlight-color: transparent;
+    font-feature-settings: 'cv02', 'cv03', 'cv04', 'cv11';
+    text-rendering: optimizeLegibility;
+  }
+
+  html[lang="en"] body {
+    font-family: 'Plus Jakarta Sans', 'Cairo', system-ui, -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
+  }
+
+  h1,
+  h2,
+  h3 {
+    text-wrap: balance;
+  }
+
+  button:focus-visible,
+  a:focus-visible,
+  input:focus-visible,
+  select:focus-visible,
+  textarea:focus-visible {
+    outline: 2px solid var(--theme-primary);
+    outline-offset: 2px;
   }
 }
 
 :root {
-  --theme-primary: #059669;
-  --theme-primary-hover: #047857;
+  color-scheme: light;
+  --theme-primary: #047857;
+  --theme-primary-hover: #065f46;
+  --theme-primary-text: #047857;
+  --theme-primary-on-dark: #34d399;
   --theme-primary-light: #ecfdf5;
   --theme-primary-dark: #064e3b;
-  --theme-accent: #f59e0b;
-  --theme-gradient: linear-gradient(135deg, #059669 0%, #0d9488 50%, #0f172a 100%);
-  --theme-glow: rgba(5, 150, 105, 0.25);
+  --theme-accent: #d97706;
+  --theme-gradient: linear-gradient(135deg, #047857 0%, #0d9488 55%, #0f172a 100%);
+  --theme-glow: rgba(5, 150, 105, 0.22);
+  --surface-canvas: #f8fafc;
+  --surface-card: #ffffff;
+  --surface-muted: #f8fafc;
+  --surface-border: #e2e8f0;
+  --app-canvas-bg: #f8fafc;
+  --app-header-bg: rgba(255, 255, 255, 0.94);
+  --app-header-border: rgba(226, 232, 240, 0.92);
+  --app-sidebar-bg: #ffffff;
+  --app-sidebar-border: rgba(226, 232, 240, 0.92);
+  --app-sidebar-text: #475569;
+  --app-sidebar-text-hover: #0f172a;
+  --app-sidebar-muted: #94a3b8;
+  --app-sidebar-hover-bg: rgba(241, 245, 249, 0.9);
+  --text-primary: #0f172a;
+  --text-secondary: #475569;
+  --ease-executive: cubic-bezier(0.16, 1, 0.3, 1);
 }
 
+.dark {
+  color-scheme: dark;
+  --surface-canvas: #020617;
+  --surface-card: #0f172a;
+  --surface-muted: #1e293b;
+  --surface-border: #1e293b;
+  --app-canvas-bg: #020617;
+  --app-header-bg: rgba(15, 23, 42, 0.94);
+  --app-header-border: rgba(30, 41, 59, 0.95);
+  --app-sidebar-bg: #0f172a;
+  --app-sidebar-border: rgba(30, 41, 59, 0.95);
+  --app-sidebar-text: #cbd5e1;
+  --app-sidebar-text-hover: #ffffff;
+  --app-sidebar-muted: #64748b;
+  --app-sidebar-hover-bg: rgba(30, 41, 59, 0.72);
+  --text-primary: #f8fafc;
+  --text-secondary: #cbd5e1;
+}
+
+.dark body {
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+}
+
+.dark button:focus-visible,
+.dark a:focus-visible,
+.dark input:focus-visible,
+.dark select:focus-visible,
+.dark textarea:focus-visible {
+  outline-color: var(--theme-primary-on-dark);
+}
+
+/* 2. Diplomatic Navy — Executive Dark Sidebar + Boardroom Crispness */
 [data-theme="executive-navy"] {
-  --theme-primary: #2563eb;
-  --theme-primary-hover: #1d4ed8;
+  --theme-primary: #1d4ed8;
+  --theme-primary-hover: #1e40af;
+  --theme-primary-text: #1d4ed8;
+  --theme-primary-on-dark: #60a5fa;
   --theme-primary-light: #eff6ff;
   --theme-primary-dark: #1e3a8a;
-  --theme-accent: #06b6d4;
-  --theme-gradient: linear-gradient(135deg, #1e40af 0%, #2563eb 50%, #0f172a 100%);
-  --theme-glow: rgba(37, 99, 235, 0.25);
+  --theme-accent: #0284c7;
+  --theme-gradient: linear-gradient(135deg, #0f172a 0%, #1e3a8a 52%, #1d4ed8 100%);
+  --theme-glow: rgba(37, 99, 235, 0.24);
+  --app-canvas-bg: #f1f5f9;
+  --app-header-bg: rgba(255, 255, 255, 0.96);
+  --app-header-border: rgba(203, 213, 225, 0.95);
+  --app-sidebar-bg: #0b1428;
+  --app-sidebar-border: rgba(30, 47, 77, 0.9);
+  --app-sidebar-text: #cbd5e1;
+  --app-sidebar-text-hover: #ffffff;
+  --app-sidebar-muted: #7c92b6;
+  --app-sidebar-hover-bg: rgba(255, 255, 255, 0.08);
+}
+.dark[data-theme="executive-navy"] {
+  --app-canvas-bg: #050a16;
+  --app-header-bg: rgba(9, 17, 34, 0.95);
+  --app-header-border: rgba(30, 47, 77, 0.9);
+  --app-sidebar-bg: #091122;
+  --app-sidebar-border: rgba(30, 47, 77, 0.9);
 }
 
-[data-theme="royal-indigo"] {
-  --theme-primary: #6366f1;
-  --theme-primary-hover: #4f46e5;
-  --theme-primary-light: #eef2ff;
-  --theme-primary-dark: #312e81;
-  --theme-accent: #ec4899;
-  --theme-gradient: linear-gradient(135deg, #4f46e5 0%, #7c3aed 50%, #0f172a 100%);
-  --theme-glow: rgba(99, 102, 241, 0.25);
+/* 3. Desert Ivory & Bronze — Warm Editorial Luxury */
+[data-theme="desert-ivory"] {
+  --theme-primary: #a16207;
+  --theme-primary-hover: #854d0e;
+  --theme-primary-text: #92400e;
+  --theme-primary-on-dark: #fbbf24;
+  --theme-primary-light: #fef9ec;
+  --theme-primary-dark: #78350f;
+  --theme-accent: #b45309;
+  --theme-gradient: linear-gradient(135deg, #292524 0%, #78350f 55%, #b45309 100%);
+  --theme-glow: rgba(180, 83, 9, 0.22);
+  --app-canvas-bg: #f6f3ec;
+  --app-header-bg: rgba(253, 251, 247, 0.94);
+  --app-header-border: rgba(231, 224, 210, 0.95);
+  --app-sidebar-bg: #fdfbf7;
+  --app-sidebar-border: rgba(231, 224, 210, 0.95);
+  --app-sidebar-text: #57534e;
+  --app-sidebar-text-hover: #1c1917;
+  --app-sidebar-muted: #a8a29e;
+  --app-sidebar-hover-bg: rgba(240, 234, 222, 0.85);
+}
+.dark[data-theme="desert-ivory"] {
+  --app-canvas-bg: #141210;
+  --app-header-bg: rgba(28, 25, 23, 0.95);
+  --app-header-border: rgba(46, 41, 37, 0.95);
+  --app-sidebar-bg: #1c1917;
+  --app-sidebar-border: rgba(46, 41, 37, 0.95);
+  --app-sidebar-text: #d6d3d1;
+  --app-sidebar-text-hover: #fafaf9;
+  --app-sidebar-muted: #78716c;
+  --app-sidebar-hover-bg: rgba(68, 64, 60, 0.55);
 }
 
+/* 4. Nordic Frost Glass — Airy Translucent Ice Workspace */
+[data-theme="nordic-frost"] {
+  --theme-primary: #0369a1;
+  --theme-primary-hover: #075985;
+  --theme-primary-text: #0369a1;
+  --theme-primary-on-dark: #38bdf8;
+  --theme-primary-light: #f0f9ff;
+  --theme-primary-dark: #0c4a6e;
+  --theme-accent: #0891b2;
+  --theme-gradient: linear-gradient(135deg, #0c4a6e 0%, #0369a1 52%, #0891b2 100%);
+  --theme-glow: rgba(2, 132, 199, 0.24);
+  --app-canvas-bg: radial-gradient(circle at 18% 0%, #dff0fb 0%, #edf5fa 46%, #f5f9fc 100%);
+  --app-header-bg: rgba(248, 252, 255, 0.82);
+  --app-header-border: rgba(196, 221, 239, 0.85);
+  --app-sidebar-bg: rgba(248, 252, 255, 0.82);
+  --app-sidebar-border: rgba(196, 221, 239, 0.85);
+  --app-sidebar-text: #334e68;
+  --app-sidebar-text-hover: #0b2540;
+  --app-sidebar-muted: #7b98b2;
+  --app-sidebar-hover-bg: rgba(224, 242, 254, 0.68);
+}
+.dark[data-theme="nordic-frost"] {
+  --app-canvas-bg: radial-gradient(circle at 18% 0%, #082038 0%, #051120 48%, #030a14 100%);
+  --app-header-bg: rgba(9, 22, 38, 0.84);
+  --app-header-border: rgba(29, 53, 80, 0.85);
+  --app-sidebar-bg: rgba(9, 22, 38, 0.84);
+  --app-sidebar-border: rgba(29, 53, 80, 0.85);
+  --app-sidebar-text: #cbd5e1;
+  --app-sidebar-text-hover: #f8fafc;
+  --app-sidebar-muted: #6484a3;
+  --app-sidebar-hover-bg: rgba(14, 165, 233, 0.14);
+}
+
+/* 5. Obsidian & Gold — Dark Atelier & Executive Contrast */
 [data-theme="midnight-gold"] {
-  --theme-primary: #d97706;
-  --theme-primary-hover: #b45309;
+  --theme-primary: #b45309;
+  --theme-primary-hover: #92400e;
+  --theme-primary-text: #b45309;
+  --theme-primary-on-dark: #fbbf24;
   --theme-primary-light: #fffbeb;
   --theme-primary-dark: #78350f;
-  --theme-accent: #fbbf24;
-  --theme-gradient: linear-gradient(135deg, #92400e 0%, #d97706 50%, #18181b 100%);
-  --theme-glow: rgba(217, 119, 6, 0.25);
+  --theme-accent: #f59e0b;
+  --theme-gradient: linear-gradient(135deg, #18181b 0%, #78350f 55%, #b45309 100%);
+  --theme-glow: rgba(245, 158, 11, 0.24);
+  --app-canvas-bg: #f4f4f5;
+  --app-header-bg: rgba(255, 255, 255, 0.95);
+  --app-header-border: rgba(212, 212, 216, 0.9);
+  --app-sidebar-bg: #18181b;
+  --app-sidebar-border: rgba(39, 39, 42, 0.95);
+  --app-sidebar-text: #d4d4d8;
+  --app-sidebar-text-hover: #ffffff;
+  --app-sidebar-muted: #71717a;
+  --app-sidebar-hover-bg: rgba(251, 191, 36, 0.12);
+}
+.dark[data-theme="midnight-gold"] {
+  --app-canvas-bg: #09090b;
+  --app-header-bg: rgba(15, 15, 18, 0.95);
+  --app-header-border: rgba(39, 39, 42, 0.95);
+  --app-sidebar-bg: #0f0f12;
+  --app-sidebar-border: rgba(39, 39, 42, 0.95);
 }
 
+/* 6. Botanical Sage — Low-Glare Eye Comfort */
 [data-theme="serene-sage"] {
-  --theme-primary: #0d9488;
-  --theme-primary-hover: #0f766e;
+  --theme-primary: #0f766e;
+  --theme-primary-hover: #115e59;
+  --theme-primary-text: #0f766e;
+  --theme-primary-on-dark: #2dd4bf;
   --theme-primary-light: #f0fdfa;
   --theme-primary-dark: #134e4a;
-  --theme-accent: #84cc16;
-  --theme-gradient: linear-gradient(135deg, #0f766e 0%, #14b8a6 50%, #1c1917 100%);
-  --theme-glow: rgba(13, 148, 136, 0.25);
+  --theme-accent: #4d7c0f;
+  --theme-gradient: linear-gradient(135deg, #134e4a 0%, #0f766e 55%, #115e59 100%);
+  --theme-glow: rgba(15, 118, 110, 0.22);
+  --app-canvas-bg: #f2f7f5;
+  --app-header-bg: rgba(249, 252, 251, 0.94);
+  --app-header-border: rgba(211, 228, 222, 0.95);
+  --app-sidebar-bg: #f9fcfb;
+  --app-sidebar-border: rgba(211, 228, 222, 0.95);
+  --app-sidebar-text: #3f5852;
+  --app-sidebar-text-hover: #102a25;
+  --app-sidebar-muted: #7fa098;
+  --app-sidebar-hover-bg: rgba(226, 240, 235, 0.85);
+}
+.dark[data-theme="serene-sage"] {
+  --app-canvas-bg: #061210;
+  --app-header-bg: rgba(12, 29, 26, 0.95);
+  --app-header-border: rgba(28, 56, 51, 0.95);
+  --app-sidebar-bg: #0c1d1a;
+  --app-sidebar-border: rgba(28, 56, 51, 0.95);
+  --app-sidebar-text: #cbd8d4;
+  --app-sidebar-text-hover: #f0fdfa;
+  --app-sidebar-muted: #658a82;
+  --app-sidebar-hover-bg: rgba(45, 212, 191, 0.12);
+}
+
+/* 7. Modern Indigo — Digital Workspace */
+[data-theme="royal-indigo"] {
+  --theme-primary: #4f46e5;
+  --theme-primary-hover: #4338ca;
+  --theme-primary-text: #4338ca;
+  --theme-primary-on-dark: #a5b4fc;
+  --theme-primary-light: #eef2ff;
+  --theme-primary-dark: #312e81;
+  --theme-accent: #0891b2;
+  --theme-gradient: linear-gradient(135deg, #1e1b4b 0%, #4338ca 55%, #4f46e5 100%);
+  --theme-glow: rgba(79, 70, 229, 0.22);
+  --app-canvas-bg: #f5f6fb;
+  --app-header-bg: rgba(255, 255, 255, 0.94);
+  --app-header-border: rgba(223, 226, 242, 0.95);
+  --app-sidebar-bg: #ffffff;
+  --app-sidebar-border: rgba(223, 226, 242, 0.95);
+}
+.dark[data-theme="royal-indigo"] {
+  --app-canvas-bg: #08091a;
+  --app-header-bg: rgba(16, 18, 42, 0.95);
+  --app-header-border: rgba(37, 41, 82, 0.95);
+  --app-sidebar-bg: #10122a;
+  --app-sidebar-border: rgba(37, 41, 82, 0.95);
+}
+
+/* Design-aware structural shell surfaces */
+.app-design-canvas {
+  background: var(--app-canvas-bg);
+  transition: background 220ms var(--ease-executive);
+}
+
+.app-design-header {
+  background-color: var(--app-header-bg);
+  border-bottom-color: var(--app-header-border);
+  backdrop-filter: blur(14px);
+  -webkit-backdrop-filter: blur(14px);
+  transition: background-color 220ms var(--ease-executive), border-color 220ms var(--ease-executive);
+}
+
+.app-design-sidebar {
+  background-color: var(--app-sidebar-bg);
+  border-inline-end-color: var(--app-sidebar-border);
+  backdrop-filter: blur(14px);
+  -webkit-backdrop-filter: blur(14px);
+  transition: background-color 220ms var(--ease-executive), border-color 220ms var(--ease-executive);
+}
+
+.app-design-sidebar-btn {
+  color: var(--app-sidebar-text);
+}
+.app-design-sidebar-btn:hover {
+  color: var(--app-sidebar-text-hover);
+  background-color: var(--app-sidebar-hover-bg);
+}
+.app-design-sidebar-muted {
+  color: var(--app-sidebar-muted);
+}
+/* Active nav button readable on dark sidebars even in Light mode */
+[data-theme="executive-navy"] .app-design-sidebar-active,
+[data-theme="midnight-gold"] .app-design-sidebar-active {
+  background-color: color-mix(in srgb, var(--theme-primary-on-dark) 18%, transparent) !important;
+  color: var(--theme-primary-on-dark) !important;
 }
 
 .theme-brand-btn {
   background-color: var(--theme-primary) !important;
   color: #ffffff !important;
-  transition: all 0.2s ease;
+  transition: background-color 180ms var(--ease-executive), transform 180ms var(--ease-executive), box-shadow 180ms var(--ease-executive);
 }
 .theme-brand-btn:hover {
   background-color: var(--theme-primary-hover) !important;
 }
 .theme-brand-text {
-  color: var(--theme-primary) !important;
+  color: var(--theme-primary-text) !important;
+}
+.dark .theme-brand-text {
+  color: var(--theme-primary-on-dark) !important;
 }
 .theme-brand-bg-light {
   background-color: var(--theme-primary-light) !important;
 }
+.dark .theme-brand-bg-light {
+  background-color: color-mix(in srgb, var(--theme-primary-on-dark) 16%, transparent) !important;
+}
 .theme-brand-border {
   border-color: var(--theme-primary) !important;
+}
+.dark .theme-brand-border {
+  border-color: var(--theme-primary-on-dark) !important;
 }
 .theme-brand-gradient {
   background: var(--theme-gradient) !important;
@@ -83,33 +352,61 @@
   box-shadow: 0 8px 24px -4px var(--theme-glow);
 }
 
-/* Card Style Presets */
-[data-card-style="glass-frost"] .pro-card {
-  backdrop-filter: blur(14px);
-  -webkit-backdrop-filter: blur(14px);
-  background-color: rgba(255, 255, 255, 0.88);
-  border: 1px solid rgba(226, 232, 240, 0.85);
+/* Single-elevation executive card baseline */
+.pro-card {
+  box-shadow: 0 1px 2px 0 rgba(15, 23, 42, 0.04);
+  transition: border-color 180ms var(--ease-executive), box-shadow 180ms var(--ease-executive), background-color 180ms var(--ease-executive), border-radius 180ms var(--ease-executive);
 }
-.dark[data-card-style="glass-frost"] .pro-card,
-[data-card-style="glass-frost"] .dark .pro-card {
-  background-color: rgba(15, 23, 42, 0.85);
-  border: 1px solid rgba(51, 65, 85, 0.7);
+.dark .pro-card {
+  box-shadow: 0 1px 2px 0 rgba(0, 0, 0, 0.35);
 }
 
-[data-card-style="executive-sharp"] .pro-card {
-  box-shadow: 0 1px 3px 0 rgba(0, 0, 0, 0.06);
-  border: 1px solid rgba(203, 213, 225, 0.95);
-  border-radius: 12px !important;
+/* Card Style Presets applied across workspace cards */
+[data-card-style="glass-frost"] .pro-card,
+[data-card-style="glass-frost"] main section > div.rounded-2xl,
+[data-card-style="glass-frost"] main section.rounded-2xl {
+  backdrop-filter: blur(14px);
+  -webkit-backdrop-filter: blur(14px);
+  background-color: rgba(255, 255, 255, 0.78);
+  border-color: rgba(196, 221, 239, 0.85);
 }
-.dark[data-card-style="executive-sharp"] .pro-card,
-[data-card-style="executive-sharp"] .dark .pro-card {
-  border: 1px solid rgba(71, 85, 105, 0.8);
+.dark[data-card-style="glass-frost"] .pro-card,
+.dark[data-card-style="glass-frost"] main section > div.rounded-2xl,
+.dark[data-card-style="glass-frost"] main section.rounded-2xl {
+  background-color: rgba(15, 23, 42, 0.76);
+  border-color: rgba(51, 65, 85, 0.72);
+}
+
+[data-card-style="executive-sharp"] .pro-card,
+[data-card-style="executive-sharp"] main section.rounded-2xl,
+[data-card-style="executive-sharp"] main section > button.rounded-2xl,
+[data-card-style="executive-sharp"] main section > div.rounded-2xl {
+  border-radius: 10px !important;
+  box-shadow: 0 1px 2px 0 rgba(15, 23, 42, 0.05);
+}
+
+[data-card-style="soft-organic"] .pro-card,
+[data-card-style="soft-organic"] main section.rounded-2xl,
+[data-card-style="soft-organic"] main section > button.rounded-2xl,
+[data-card-style="soft-organic"] main section > div.rounded-2xl {
+  border-radius: 24px !important;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
 }
 
 /* Custom scrollbar styling */
 ::-webkit-scrollbar {
-  width: 5px;
-  height: 5px;
+  width: 6px;
+  height: 6px;
 }
 
 ::-webkit-scrollbar-track {
@@ -117,21 +414,34 @@
 }
 
 ::-webkit-scrollbar-thumb {
-  background: rgba(148, 163, 184, 0.3);
+  background: rgba(148, 163, 184, 0.28);
   border-radius: 9999px;
 }
 
 ::-webkit-scrollbar-thumb:hover {
-  background: rgba(148, 163, 184, 0.5);
+  background: rgba(148, 163, 184, 0.48);
 }
 
-/* Touch action helpers */
+/* Touch action & iOS/iPadOS safe-area helpers */
 .pb-safe {
-  padding-bottom: env(safe-area-inset-bottom, 16px);
+  padding-bottom: env(safe-area-inset-bottom, 0px);
 }
 
 .pt-safe {
-  padding-top: env(safe-area-inset-top, 16px);
+  padding-top: env(safe-area-inset-top, 0px);
+}
+
+.pb-nav-safe {
+  padding-bottom: calc(5.25rem + env(safe-area-inset-bottom, 0px));
+}
+
+.no-scrollbar {
+  -ms-overflow-style: none;
+  scrollbar-width: none;
+}
+
+.no-scrollbar::-webkit-scrollbar {
+  display: none;
 }
 
 /* Print optimizations for official Kuwait MOE documents (iPhone, Android, Desktop) */
@@ -308,11 +618,24 @@ body.document-print-active > #root > div > *:not(.print-modal-overlay) {
   }
 }
 
+@keyframes ticker-marquee-ltr {
+  0% {
+    transform: translateX(0);
+  }
+  100% {
+    transform: translateX(-50%);
+  }
+}
+
 .animate-ticker-scroll {
   display: flex;
   width: max-content;
   animation: ticker-marquee-rtl 95s linear infinite;
   will-change: transform;
+}
+
+html[dir="ltr"] .animate-ticker-scroll {
+  animation-name: ticker-marquee-ltr;
 }
 
 .ticker-duration-1 {

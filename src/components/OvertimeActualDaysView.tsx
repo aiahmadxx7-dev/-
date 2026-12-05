@@ -40,6 +40,7 @@ import {
   computeOvertimeActualDaysSummary,
   downloadOvertimeAuditCsv,
   downloadOvertimeAuditPdf,
+  evaluateOvertimeDay,
   loadSavedOvertimeSession,
   sanitizeManualPunchTime,
   saveOvertimeSession,
@@ -385,12 +386,14 @@ export const OvertimeActualDaysView: React.FC<OvertimeActualDaysViewProps> = ({
     setManualDate('');
     setManualNotes('');
 
-    const isFri = weekday.includes('الجمعة');
+    const evaluatedNew = evaluateOvertimeDay(newRow);
     setNoticeMsg(
-      cleanIn && cleanOut
-        ? isFri
-          ? `تمت إضافة يوم الجمعة (${normDate}) إلى خانة يوم الجمعة المستقلة.`
-          : `تمت إضافة يوم ${weekday} (${normDate}) إلى خانة الأيام العادية.`
+      evaluatedNew.verdict === 'counted_friday'
+        ? `تمت إضافة يوم الجمعة (${normDate} · المدة ${evaluatedNew.durationLabelAr}) إلى خانة يوم الجمعة المستقلة.`
+        : evaluatedNew.verdict === 'counted_regular'
+        ? `تمت إضافة يوم ${weekday} (${normDate} · المدة ${evaluatedNew.durationLabelAr}) إلى خانة الأيام العادية.`
+        : evaluatedNew.verdict === 'excluded_under_two_hours'
+        ? `تم تسجيل التاريخ (${normDate}) في المستبعدات لأن المدة بين البصمتين (${evaluatedNew.durationLabelAr}) أقل من ساعتين.`
         : `تم تسجيل التاريخ (${normDate}) في المستبعدات لعدم اكتمال بصمتي الحضور والانصراف.`
     );
   };
@@ -464,7 +467,7 @@ export const OvertimeActualDaysView: React.FC<OvertimeActualDaysViewProps> = ({
               <span className="mx-1.5" aria-hidden="true">
                 ·
               </span>
-              الأحد–الخميس والسبت عادي
+              شرط ساعتين فأكثر من بصمة لبصمة
               <span className="mx-1.5" aria-hidden="true">
                 ·
               </span>
@@ -474,8 +477,10 @@ export const OvertimeActualDaysView: React.FC<OvertimeActualDaysViewProps> = ({
               حساب الأيام الفعلية للأعمال الإضافية
             </h1>
             <p className="text-sm text-slate-600 dark:text-slate-400 max-w-2xl leading-relaxed">
-              اقرأ كشف الحضور والانصراف للأعمال الإضافية لفرز الأيام المكتملة (حضور + انصراف) تلقائياً:
-              تُحسب أيام الأحد إلى الخميس ويوم السبت ضمن الأيام العادية، ويُفصل يوم الجمعة في خانة مستقلة تماماً.
+              اقرأ كشف الحضور والانصراف للأعمال الإضافية لفرز الأيام المكتملة تلقائياً: يُحتسب اليوم فقط
+              عند وجود بصمتي حضور وانصراف بمدة <strong>ساعتين فأكثر من بصمة لبصمة</strong>، وفي حال كانت
+              المدة أقل من ساعتين لا تُحتسب البصمة. تُحسب أيام الأحد إلى الخميس والسبت ضمن الأيام العادية،
+              ويُفصل يوم الجمعة في خانة مستقلة تماماً.
             </p>
           </div>
 
@@ -557,7 +562,7 @@ export const OvertimeActualDaysView: React.FC<OvertimeActualDaysViewProps> = ({
             </div>
 
             <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-slate-500 dark:text-slate-400">
-              <span>تشمل الأحد–الخميس ويوم السبت بوجود بصمتي الحضور والانصراف معاً</span>
+              <span>تشمل الأحد–الخميس والسبت ببصمتي حضور وانصراف (ساعتين فأكثر من بصمة لبصمة)</span>
               {summary.saturdayIncludedInRegularDays > 0 && (
                 <span className="font-mono tabular-nums font-semibold text-slate-700 dark:text-slate-300">
                   منها {summary.saturdayIncludedInRegularDays} يوم سبت
@@ -592,7 +597,7 @@ export const OvertimeActualDaysView: React.FC<OvertimeActualDaysViewProps> = ({
             </div>
 
             <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-amber-900/80 dark:text-amber-300/80">
-              <span>تُحتسب أيام الجمعة المكتملة (حضور + انصراف) وحدها ولا تُضاف للأيام العادية</span>
+              <span>تُحتسب أيام الجمعة المكتملة (ساعتين فأكثر من بصمة لبصمة) وحدها ولا تُضاف للعادي</span>
             </div>
           </div>
         </div>
@@ -604,6 +609,13 @@ export const OvertimeActualDaysView: React.FC<OvertimeActualDaysViewProps> = ({
               إجمالي الصفوف المقروءة:{' '}
               <strong className="font-mono tabular-nums text-slate-900 dark:text-slate-100">
                 {summary.totalRows}
+              </strong>
+            </span>
+            <span aria-hidden="true">·</span>
+            <span>
+              مستبعد (أقل من ساعتين):{' '}
+              <strong className="font-mono tabular-nums text-rose-700 dark:text-rose-400">
+                {summary.excludedUnderTwoHoursDays}
               </strong>
             </span>
             <span aria-hidden="true">·</span>
@@ -933,7 +945,7 @@ export const OvertimeActualDaysView: React.FC<OvertimeActualDaysViewProps> = ({
 
             <div className="flex items-center justify-between gap-3">
               <p className="text-xs text-slate-500 dark:text-slate-400">
-                يتم تحديد يوم الأسبوع تلقائياً من التاريخ؛ إن كان يوم جمعة يُضاف مباشرة إلى خانة الجمعة المستقلة.
+                يُحتسب اليوم فقط إذا كانت المدة بين الحضور والانصراف ساعتين فأكثر؛ وإن كان يوم جمعة يُضاف تلقائياً لخانة الجمعة المستقلة.
               </p>
               <button
                 type="submit"
@@ -1024,6 +1036,7 @@ export const OvertimeActualDaysView: React.FC<OvertimeActualDaysViewProps> = ({
                   <th className="py-3 px-4 whitespace-nowrap">اليوم</th>
                   <th className="py-3 px-4 whitespace-nowrap">الحضور</th>
                   <th className="py-3 px-4 whitespace-nowrap">الانصراف</th>
+                  <th className="py-3 px-4 whitespace-nowrap text-center">المدة</th>
                   <th className="py-3 px-4 whitespace-nowrap text-center">الأيام العادية</th>
                   <th className="py-3 px-4 whitespace-nowrap text-center text-amber-800 dark:text-amber-400">
                     خانة يوم الجمعة
@@ -1101,6 +1114,28 @@ export const OvertimeActualDaysView: React.FC<OvertimeActualDaysViewProps> = ({
                           >
                             {row.checkOut || '—'}
                           </span>
+                        )}
+                      </td>
+
+                      {/* Elapsed Duration from Check-in to Check-out */}
+                      <td className="py-3 px-4 text-center whitespace-nowrap font-mono tabular-nums text-xs">
+                        {row.durationMinutes !== null ? (
+                          <span
+                            className={
+                              row.meetsMinTwoHours
+                                ? 'font-bold text-emerald-700 dark:text-emerald-400'
+                                : 'font-bold text-rose-600 dark:text-rose-400'
+                            }
+                            title={
+                              row.meetsMinTwoHours
+                                ? 'استوفى شرط ساعتين فأكثر من بصمة لبصمة'
+                                : 'أقل من ساعتين — لا تُحتسب البصمة'
+                            }
+                          >
+                            {row.durationLabelAr}
+                          </span>
+                        ) : (
+                          <span className="text-slate-400 dark:text-slate-600">—</span>
                         )}
                       </td>
 

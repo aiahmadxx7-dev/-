@@ -40,6 +40,7 @@ interface TaskModalProps {
   activeUserId: string;
   users?: UserProfile[];
   taskToEdit?: Task;
+  canAccessSchoolsDb?: boolean;
   onSave: (task: Omit<Task, 'id' | 'createdAt'> | Task) => void;
   onUserCreated?: () => void;
 }
@@ -50,6 +51,7 @@ export const TaskModal: React.FC<TaskModalProps> = ({
   activeUserId,
   users: passedUsers,
   taskToEdit,
+  canAccessSchoolsDb = false,
   onSave,
   onUserCreated,
 }) => {
@@ -596,7 +598,7 @@ export const TaskModal: React.FC<TaskModalProps> = ({
               </div>
             </div>
 
-            {/* 2. خانة بحث سريع باسم المدرسة ورقم القاعدة DB_No */}
+            {/* 2. خانة بحث سريع باسم المدرسة (ورقم القاعدة DB_No للمدير والمفوضين فقط) */}
             <div className="space-y-2">
               <div className="relative">
                 <Search className="w-3.5 h-3.5 text-emerald-600 absolute right-3 top-1/2 -translate-y-1/2 pointer-events-none" />
@@ -604,7 +606,11 @@ export const TaskModal: React.FC<TaskModalProps> = ({
                   type="text"
                   value={schoolSearchQuery}
                   onChange={(e) => setSchoolSearchQuery(e.target.value)}
-                  placeholder={`ابحث باسم المدرسة أو رقم القاعدة DB_No (مثال: 1303 أو كيفان)...`}
+                  placeholder={
+                    canAccessSchoolsDb
+                      ? 'ابحث باسم المدرسة أو رقم القاعدة DB_No (مثال: 1303 أو كيفان)...'
+                      : 'ابحث باسم المدرسة أو المنطقة (مثال: كيفان)...'
+                  }
                   className="w-full pr-8 pl-8 py-2 rounded-xl border border-emerald-300 dark:border-emerald-700 bg-white dark:bg-slate-900 text-xs text-slate-900 dark:text-white placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-emerald-500 shadow-2xs"
                 />
                 {schoolSearchQuery && (
@@ -618,44 +624,95 @@ export const TaskModal: React.FC<TaskModalProps> = ({
                 )}
               </div>
 
-              {/* نتائج البحث السريع من قاعدة البيانات الرسمية */}
+              {/* نتائج البحث السريع */}
               {schoolSearchQuery.trim() ? (
                 <div className="space-y-1 max-h-40 overflow-y-auto p-1.5 rounded-xl bg-white/90 dark:bg-slate-900/90 border border-emerald-200 dark:border-emerald-800">
-                  {searchSchoolsDb(schoolSearchQuery, 'الكل').slice(0, 8).map((match) => (
-                    <button
-                      key={`srch-${match.stage}-${match.dbNo}`}
-                      type="button"
-                      onClick={() => {
-                        setSchoolName(match.name);
-                        setSelectedStage(match.stage);
-                        setEducationalDistrict(match.district);
-                        setSchoolSearchQuery('');
-                        if (category !== 'المدارس') setCategory('المدارس');
-                      }}
-                      className="w-full p-2 text-right rounded-lg hover:bg-emerald-50 dark:hover:bg-emerald-950/40 transition-colors flex items-center justify-between gap-2 border border-transparent hover:border-emerald-200 cursor-pointer"
-                    >
-                      <div className="min-w-0">
-                        <div className="flex items-center gap-1.5">
-                          <span className="text-xs font-bold text-slate-900 dark:text-white truncate">
-                            {match.name}
+                  {canAccessSchoolsDb ? (
+                    <>
+                      {searchSchoolsDb(schoolSearchQuery, 'الكل').slice(0, 8).map((match) => (
+                        <button
+                          key={`srch-${match.stage}-${match.dbNo}`}
+                          type="button"
+                          onClick={() => {
+                            setSchoolName(match.name);
+                            setSelectedStage(match.stage);
+                            setEducationalDistrict(match.district);
+                            setSchoolSearchQuery('');
+                            if (category !== 'المدارس') setCategory('المدارس');
+                          }}
+                          className="w-full p-2 text-right rounded-lg hover:bg-emerald-50 dark:hover:bg-emerald-950/40 transition-colors flex items-center justify-between gap-2 border border-transparent hover:border-emerald-200 cursor-pointer"
+                        >
+                          <div className="min-w-0">
+                            <div className="flex items-center gap-1.5">
+                              <span className="text-xs font-bold text-slate-900 dark:text-white truncate">
+                                {match.name}
+                              </span>
+                              <span className="text-[9px] px-1.5 py-0.5 rounded bg-emerald-100 dark:bg-emerald-900/60 text-emerald-800 dark:text-emerald-300 font-medium">
+                                {match.stage}
+                              </span>
+                            </div>
+                            <span className="text-[10px] text-slate-500 dark:text-slate-400">
+                              📍 {match.area} · {match.district}
+                            </span>
+                          </div>
+                          <span className="shrink-0 px-2 py-0.5 rounded-md font-mono text-xs font-black bg-emerald-600 text-white shadow-2xs">
+                            DB: {match.dbNo}
                           </span>
-                          <span className="text-[9px] px-1.5 py-0.5 rounded bg-emerald-100 dark:bg-emerald-900/60 text-emerald-800 dark:text-emerald-300 font-medium">
-                            {match.stage}
-                          </span>
-                        </div>
-                        <span className="text-[10px] text-slate-500 dark:text-slate-400">
-                          📍 {match.area} · {match.district}
-                        </span>
-                      </div>
-                      <span className="shrink-0 px-2 py-0.5 rounded-md font-mono text-xs font-black bg-emerald-600 text-white shadow-2xs">
-                        DB: {match.dbNo}
-                      </span>
-                    </button>
-                  ))}
-                  {searchSchoolsDb(schoolSearchQuery, 'الكل').length === 0 && (
-                    <p className="text-center py-2 text-xs text-slate-400">
-                      لم يتم العثور على مدرسة برقم القاعدة أو الاسم هذا
-                    </p>
+                        </button>
+                      ))}
+                      {searchSchoolsDb(schoolSearchQuery, 'الكل').length === 0 && (
+                        <p className="text-center py-2 text-xs text-slate-400">
+                          لم يتم العثور على مدرسة برقم القاعدة أو الاسم هذا
+                        </p>
+                      )}
+                    </>
+                  ) : (
+                    (() => {
+                      const q = schoolSearchQuery.trim().toLowerCase();
+                      const filtered = schoolsList
+                        .filter(
+                          (s) =>
+                            s.name.toLowerCase().includes(q) ||
+                            (s.area || '').toLowerCase().includes(q) ||
+                            (s.district || '').toLowerCase().includes(q)
+                        )
+                        .slice(0, 8);
+                      if (filtered.length === 0) {
+                        return (
+                          <p className="text-center py-2 text-xs text-slate-400">
+                            لم يتم العثور على مدرسة بهذا الاسم أو المنطقة
+                          </p>
+                        );
+                      }
+                      return filtered.map((match) => (
+                        <button
+                          key={`srch-basic-${match.id}`}
+                          type="button"
+                          onClick={() => {
+                            setSchoolName(match.name);
+                            setSelectedStage(match.stage);
+                            if (match.district) setEducationalDistrict(match.district);
+                            setSchoolSearchQuery('');
+                            if (category !== 'المدارس') setCategory('المدارس');
+                          }}
+                          className="w-full p-2 text-right rounded-lg hover:bg-emerald-50 dark:hover:bg-emerald-950/40 transition-colors flex items-center justify-between gap-2 border border-transparent hover:border-emerald-200 cursor-pointer"
+                        >
+                          <div className="min-w-0">
+                            <div className="flex items-center gap-1.5">
+                              <span className="text-xs font-bold text-slate-900 dark:text-white truncate">
+                                {match.name}
+                              </span>
+                              <span className="text-[9px] px-1.5 py-0.5 rounded bg-emerald-100 dark:bg-emerald-900/60 text-emerald-800 dark:text-emerald-300 font-medium">
+                                {match.stage}
+                              </span>
+                            </div>
+                            <span className="text-[10px] text-slate-500 dark:text-slate-400">
+                              {match.area ? `📍 ${match.area} · ` : ''}{match.district || 'منطقة العاصمة التعليمية'}
+                            </span>
+                          </div>
+                        </button>
+                      ));
+                    })()
                   )}
                 </div>
               ) : null}
@@ -696,7 +753,7 @@ export const TaskModal: React.FC<TaskModalProps> = ({
                           >
                             {isChosen && <Check className="w-3 h-3 stroke-[3]" />}
                             <span>{s.name}</span>
-                            {s.dbNo && (
+                            {canAccessSchoolsDb && s.dbNo && (
                               <span className="text-[9px] font-mono opacity-80 bg-black/10 dark:bg-white/10 px-1 py-0.2 rounded">
                                 #{s.dbNo}
                               </span>

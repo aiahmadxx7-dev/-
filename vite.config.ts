@@ -13,14 +13,8 @@ export default defineConfig(() => {
         registerType: 'autoUpdate',
         includeAssets: [
           'favicon.ico',
-          'apple-touch-icon.png',
           'icon.svg',
           'offline.html',
-          'pwa-192x192.png',
-          'pwa-512x512.png',
-          'pwa-maskable-512x512.png',
-          'screenshots/mobile-home.png',
-          'screenshots/desktop-home.png',
         ],
         manifest: {
           id: '/',
@@ -109,10 +103,63 @@ export default defineConfig(() => {
           skipWaiting: true,
           clientsClaim: true,
           cleanupOutdatedCaches: true,
-          maximumFileSizeToCacheInBytes: 10 * 1024 * 1024,
-          navigateFallbackDenylist: [/^\/api\//, /^\/privacy/, /^\/delete-account/, /^\/\.well-known\//],
-          globPatterns: ['**/*.{js,css,html,ico,png,svg,jpg,jpeg,woff,woff2}'],
+          importScripts: ['/sw-notifications.js'],
+          maximumFileSizeToCacheInBytes: 3 * 1024 * 1024,
+          navigateFallback: null,
+          navigateFallbackDenylist: [
+            /^\/api\//,
+            /^\/privacy/,
+            /^\/support/,
+            /^\/help/,
+            /^\/delete-account/,
+            /^\/\.well-known\//,
+          ],
+          // Precache ONLY lightweight static shell assets; keep HTML navigations NetworkFirst so deployments never serve stale index.html
+          globPatterns: ['offline.html', 'manifest.webmanifest', 'icon.svg'],
           runtimeCaching: [
+            {
+              urlPattern: ({ request }) => request.mode === 'navigate',
+              handler: 'NetworkFirst',
+              options: {
+                cacheName: 'injaz-pages-v2',
+                networkTimeoutSeconds: 4,
+                expiration: {
+                  maxEntries: 15,
+                  maxAgeSeconds: 60 * 60 * 24 * 7,
+                },
+                cacheableResponse: {
+                  statuses: [200],
+                },
+              },
+            },
+            {
+              urlPattern: /\/assets\/.*\.(?:js|css)$/i,
+              handler: 'CacheFirst',
+              options: {
+                cacheName: 'injaz-hashed-assets-v2',
+                expiration: {
+                  maxEntries: 80,
+                  maxAgeSeconds: 60 * 60 * 24 * 30,
+                },
+                cacheableResponse: {
+                  statuses: [200],
+                },
+              },
+            },
+            {
+              urlPattern: /\.(?:png|jpg|jpeg|svg|webp|ico)$/i,
+              handler: 'StaleWhileRevalidate',
+              options: {
+                cacheName: 'injaz-images-v1',
+                expiration: {
+                  maxEntries: 60,
+                  maxAgeSeconds: 60 * 60 * 24 * 30,
+                },
+                cacheableResponse: {
+                  statuses: [0, 200],
+                },
+              },
+            },
             {
               urlPattern: /^https:\/\/fonts\.googleapis\.com\/.*/i,
               handler: 'CacheFirst',
@@ -144,8 +191,7 @@ export default defineConfig(() => {
           ],
         },
         devOptions: {
-          enabled: true,
-          type: 'module',
+          enabled: false,
         },
       }),
     ],
@@ -153,6 +199,22 @@ export default defineConfig(() => {
       alias: {
         '@': path.resolve(__dirname, '.'),
       },
+    },
+    build: {
+      sourcemap: false,
+      cssMinify: true,
+      reportCompressedSize: false,
+      rollupOptions: {
+        output: {
+          entryFileNames: 'assets/e-[hash].js',
+          chunkFileNames: 'assets/c-[hash].js',
+          assetFileNames: 'assets/a-[hash][extname]',
+        },
+      },
+    },
+    esbuild: {
+      drop: ['debugger' as const],
+      legalComments: 'none' as const,
     },
     server: {
       // HMR is disabled in AI Studio via DISABLE_HMR env var.

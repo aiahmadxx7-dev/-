@@ -57,6 +57,15 @@ export const LEAVE_SALARY_FILTER_LABELS: Record<'all' | LeaveSalaryTier, string>
   unpaid: 'بدون راتب',
 };
 
+export const DISCRETIONARY_LEAVE_NOTE_SHORT = 'جوازية (موافقة المسؤول المباشر)';
+
+export const DISCRETIONARY_LEAVE_FOOTNOTE =
+  'جوازية (موافقة المسؤول المباشر): تخضع الإجازات الجوازية لتقدير وموافقة المسؤول المباشر وجهة الإدارة بما يتوافق مع مصلحة العمل واللوائح المعتمدة.';
+
+export function formatGrantNatureDisplay(grantNature: LeaveGrantNature): string {
+  return grantNature === 'جوازية' ? DISCRETIONARY_LEAVE_NOTE_SHORT : grantNature;
+}
+
 /**
  * Authoritative 17 Official Kuwait MOE / CSC Leave Types transcribed faithfully from:
  * «أنواع الإجازات ومدتها وشروطها» — هدية مجلة المعلم (العدد 1852 · 2 نوفمبر 2019)
@@ -567,7 +576,7 @@ export async function downloadOfficialLeaveRequestPdf(
       <div style="text-align:left;font-size:11px;color:#475569;">
         <div>تاريخ الطلب: ${escapeHtml(new Date().toLocaleDateString('ar-KW'))}</div>
         <div>نظام الراتب: <strong>${escapeHtml(req.salaryLabelAr)}</strong></div>
-        <div>الصفة: <strong>${escapeHtml(leaveItem.grantNature)}</strong></div>
+        <div>الصفة: <strong style="color:${leaveItem.grantNature === 'جوازية' ? '#b45309' : '#0f172a'};">${escapeHtml(formatGrantNatureDisplay(leaveItem.grantNature))}</strong></div>
       </div>
     </div>
 
@@ -616,12 +625,20 @@ export async function downloadOfficialLeaveRequestPdf(
       </ul>
     </div>
 
-    <div style="border:1px solid #e2e8f0;border-radius:8px;padding:12px 16px;margin-bottom:28px;">
+    <div style="border:1px solid #e2e8f0;border-radius:8px;padding:12px 16px;margin-bottom:${leaveItem.grantNature === 'جوازية' ? '14px' : '28px'};">
       <div style="font-size:11.5px;font-weight:700;color:#475569;margin-bottom:6px;">الضوابط المرجعية لهذا النوع من الإجازات:</div>
       <ul style="margin:0;padding-right:18px;font-size:11px;color:#475569;line-height:1.6;">
         ${conditionsHtml}
       </ul>
     </div>
+
+    ${
+      leaveItem.grantNature === 'جوازية'
+        ? `<div style="border:1px solid #fde68a;border-right:3px solid #d97706;border-radius:8px;padding:10px 14px;margin-bottom:22px;background:#fffbeb;font-size:11px;color:#92400e;line-height:1.6;">
+            <strong>ملاحظة:</strong> ${escapeHtml(DISCRETIONARY_LEAVE_FOOTNOTE)}
+          </div>`
+        : ''
+    }
 
     <div style="display:grid;grid-template-columns:1fr 1fr 1fr;gap:20px;margin-top:30px;padding-top:14px;border-top:1px dashed #cbd5e1;font-size:12px;text-align:center;">
       <div>
@@ -678,13 +695,14 @@ export function buildLeaveTypeCopyText(item: OfficialLeaveTypeItem): string {
   return [
     `دليل أنواع الإجازات (العاصمة)`,
     `• نوع الإجازة: ${item.title}`,
-    `• التصنيف: ${item.groupLabel} | الصفة: ${item.grantNature}`,
+    `• التصنيف: ${item.groupLabel} | الصفة: ${formatGrantNatureDisplay(item.grantNature)}`,
     `• نظام الراتب: ${item.salaryLabelAr}`,
     `• المدة المقررة: ${item.durationSummary}`,
     `• الشروط:`,
     ...item.conditions.map((c) => `  - ${c}`),
     `• الملاحظات والمستندات المطلوبة:`,
     ...item.notesAndAttachments.map((n) => `  - ${n}`),
+    ...(item.grantNature === 'جوازية' ? [DISCRETIONARY_LEAVE_FOOTNOTE] : []),
   ].join('\n');
 }
 
@@ -717,7 +735,7 @@ export async function downloadLeavesDirectoryPdf(params: {
         <tr style="border-bottom:1px solid #e2e8f0;vertical-align:top;">
           <td style="padding:8px;width:18%;">
             <div style="font-weight:800;font-size:11px;color:#0f172a;">${escapeHtml(item.title)}</div>
-            <div style="font-size:9.5px;font-weight:700;color:${salaryColor};margin-top:3px;">${escapeHtml(item.salaryLabelAr)} · ${escapeHtml(item.grantNature)}</div>
+            <div style="font-size:9.5px;font-weight:700;color:${salaryColor};margin-top:3px;">${escapeHtml(item.salaryLabelAr)} · ${escapeHtml(formatGrantNatureDisplay(item.grantNature))}</div>
           </td>
           <td style="padding:8px;width:20%;font-size:10px;color:#1e293b;">
             ${item.durationDetails.map((d) => `<div style="margin-bottom:2px;">• ${escapeHtml(d)}</div>`).join('')}
@@ -759,6 +777,10 @@ export async function downloadLeavesDirectoryPdf(params: {
         ${rowsHtml}
       </tbody>
     </table>
+
+    <div style="margin-top:12px;padding:9px 12px;border:1px solid #fde68a;border-right:3px solid #d97706;border-radius:6px;background:#fffbeb;font-size:10px;color:#92400e;line-height:1.6;">
+      ${escapeHtml(DISCRETIONARY_LEAVE_FOOTNOTE)}
+    </div>
   `;
 
   document.body.appendChild(container);

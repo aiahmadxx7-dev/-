@@ -103,6 +103,7 @@ export const UserSwitcherModal: React.FC<UserSwitcherModalProps> = ({
     canManageUsers: false,
     canManageCirculars: false,
     canManageSchools: false,
+    canAccessSchoolsDb: false,
     canExportBackup: false,
     canApproveTasks: false,
   });
@@ -241,10 +242,11 @@ export const UserSwitcherModal: React.FC<UserSwitcherModalProps> = ({
       setEditError(cloudCheck.error || 'عذراً، هذا الاسم الثلاثي أو الرقم المدني مسجل مسبقاً في السحابة لموظف آخر.');
       return;
     }
+    const hasAnySelectedPermission = Object.values(editPermissions).some(Boolean);
     const finalAuthorized = isAhmed
       ? true
       : activeIsAdmin
-      ? editIsAuthorized
+      ? editIsAuthorized || editRole === 'admin' || hasAnySelectedPermission
       : editingUser.isAuthorizedByAdmin === true;
 
     const finalRole: 'admin' | 'employee' = isAhmed
@@ -253,23 +255,33 @@ export const UserSwitcherModal: React.FC<UserSwitcherModalProps> = ({
       ? 'admin'
       : 'employee';
 
-    const finalPermissions: UserPermissions = isAhmed
-      ? {
-          canManageUsers: true,
-          canManageCirculars: true,
-          canManageSchools: true,
-          canExportBackup: true,
-          canApproveTasks: true,
-        }
-      : finalAuthorized
-      ? editPermissions
-      : {
-          canManageUsers: false,
-          canManageCirculars: false,
-          canManageSchools: false,
-          canExportBackup: false,
-          canApproveTasks: false,
-        };
+    const finalPermissions: UserPermissions =
+      isAhmed || finalRole === 'admin'
+        ? {
+            canManageUsers: true,
+            canManageCirculars: true,
+            canManageSchools: true,
+            canAccessSchoolsDb: true,
+            canExportBackup: true,
+            canApproveTasks: true,
+          }
+        : finalAuthorized
+        ? {
+            canManageUsers: !!editPermissions.canManageUsers,
+            canManageCirculars: !!editPermissions.canManageCirculars,
+            canManageSchools: !!editPermissions.canManageSchools,
+            canAccessSchoolsDb: !!editPermissions.canAccessSchoolsDb,
+            canExportBackup: !!editPermissions.canExportBackup,
+            canApproveTasks: !!editPermissions.canApproveTasks,
+          }
+        : {
+            canManageUsers: false,
+            canManageCirculars: false,
+            canManageSchools: false,
+            canAccessSchoolsDb: false,
+            canExportBackup: false,
+            canApproveTasks: false,
+          };
 
     const cleanPin = editPin.trim() || '1234';
     if (cleanPin.length < 4) {
@@ -338,6 +350,7 @@ export const UserSwitcherModal: React.FC<UserSwitcherModalProps> = ({
               canManageUsers: true,
               canManageCirculars: true,
               canManageSchools: true,
+              canAccessSchoolsDb: true,
               canExportBackup: true,
               canApproveTasks: true,
             }
@@ -345,6 +358,7 @@ export const UserSwitcherModal: React.FC<UserSwitcherModalProps> = ({
               canManageUsers: false,
               canManageCirculars: true,
               canManageSchools: true,
+              canAccessSchoolsDb: false,
               canExportBackup: false,
               canApproveTasks: true,
             };
@@ -381,6 +395,7 @@ export const UserSwitcherModal: React.FC<UserSwitcherModalProps> = ({
           canManageUsers: false,
           canManageCirculars: false,
           canManageSchools: false,
+          canAccessSchoolsDb: false,
           canExportBackup: false,
           canApproveTasks: false,
         },
@@ -412,23 +427,32 @@ export const UserSwitcherModal: React.FC<UserSwitcherModalProps> = ({
       return;
     }
     if (isAhmedPermanent(targetUser)) return;
-    if (!targetUser.isAuthorizedByAdmin) {
-      showToast(`تنبيه: يجب تفويض المستخدم (${targetUser.name}) أولاً قبل تخصيص الصلاحيات`);
-      return;
-    }
+    if (isUserAdmin(targetUser)) return;
 
     const currentPerms = getUserPermissions(targetUser);
     const updatedPerms: UserPermissions = {
       ...currentPerms,
       [permKey]: !currentPerms[permKey],
     };
+    const hasAnyActive = Object.values(updatedPerms).some(Boolean);
 
     if (onUpdateUser) {
       onUpdateUser({
         ...targetUser,
+        isAuthorizedByAdmin: hasAnyActive,
+        role: 'employee',
+        delegatedBy: hasAnyActive ? targetUser.delegatedBy || 'مدير النظام المعتمد' : undefined,
+        delegatedAt: hasAnyActive ? targetUser.delegatedAt || new Date().toISOString() : undefined,
+        delegationNote: hasAnyActive
+          ? targetUser.delegationNote || 'تفويض إداري مخصص من مدير النظام'
+          : undefined,
         permissions: updatedPerms,
       });
-      showToast(`تم تحديث الصلاحية للمستخدم (${targetUser.name})`);
+      showToast(
+        hasAnyActive
+          ? `تم تفعيل وحفظ الصلاحية للمستخدم (${targetUser.name}) ✓`
+          : `تم تحديث الصلاحيات وسحب التفويض لعدم وجود صلاحيات نشطة (${targetUser.name})`
+      );
     }
   };
 
@@ -476,7 +500,9 @@ export const UserSwitcherModal: React.FC<UserSwitcherModalProps> = ({
     }
 
     const cleanPhone = phone.trim();
-    const shouldAuthorize = activeIsAdmin && newIsAuthorized;
+    const shouldAuthorize =
+      activeIsAdmin &&
+      (newIsAuthorized || newRole === 'admin' || Object.values(newPermissions).some(Boolean));
     const phoneToUse = cleanPhone
       ? (cleanPhone.startsWith('+') ? cleanPhone : `+965 ${cleanPhone}`)
       : '+965 9988 1234';
@@ -502,6 +528,7 @@ export const UserSwitcherModal: React.FC<UserSwitcherModalProps> = ({
             canManageUsers: false,
             canManageCirculars: false,
             canManageSchools: false,
+            canAccessSchoolsDb: false,
             canExportBackup: false,
             canApproveTasks: false,
           },
@@ -963,32 +990,74 @@ export const UserSwitcherModal: React.FC<UserSwitcherModalProps> = ({
 
               {/* Role Selection in Edit Mode */}
               <div className="p-3.5 rounded-2xl border border-slate-200 dark:border-slate-700 bg-slate-50/70 dark:bg-slate-800/40 space-y-2.5">
-                <div className="flex items-center justify-between">
+                <div className="flex items-center justify-between flex-wrap gap-2">
                   <label className="text-xs font-bold text-slate-800 dark:text-slate-200 flex items-center gap-1.5">
                     <Crown className="w-3.5 h-3.5 text-amber-500" />
-                    <span>صلاحية الحساب الرئيسية:</span>
+                    <span>صلاحية الحساب والتفويض:</span>
                   </label>
-                  {isAhmedPermanent(editingUser) && (
+                  {isAhmedPermanent(editingUser) ? (
                     <span className="text-[10px] font-bold text-amber-600 dark:text-amber-400 bg-amber-50 dark:bg-amber-950/60 px-2 py-0.5 rounded-full border border-amber-200 dark:border-amber-900">
                       مدير نظام دائم
                     </span>
-                  )}
+                  ) : activeIsAdmin ? (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const nextAuth = !editIsAuthorized;
+                        setEditIsAuthorized(nextAuth);
+                        if (!nextAuth) {
+                          setEditRole('employee');
+                          setEditPermissions({
+                            canManageUsers: false,
+                            canManageCirculars: false,
+                            canManageSchools: false,
+                            canAccessSchoolsDb: false,
+                            canExportBackup: false,
+                            canApproveTasks: false,
+                          });
+                        }
+                      }}
+                      className={`text-[10px] font-bold px-2.5 py-1 rounded-full border transition-all flex items-center gap-1 cursor-pointer ${
+                        editIsAuthorized || editRole === 'admin'
+                          ? 'bg-emerald-100 dark:bg-emerald-950/60 text-emerald-800 dark:text-emerald-300 border-emerald-300 dark:border-emerald-700'
+                          : 'bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-400 border-slate-300 dark:border-slate-700'
+                      }`}
+                    >
+                      {editIsAuthorized || editRole === 'admin' ? (
+                        <>
+                          <ShieldCheck className="w-3 h-3 text-emerald-600" />
+                          <span>مفوّض بصلاحيات (اضغط لإلغاء)</span>
+                        </>
+                      ) : (
+                        <>
+                          <Lock className="w-3 h-3 text-slate-400" />
+                          <span>بدون تفويض (اضغط للتفعيل)</span>
+                        </>
+                      )}
+                    </button>
+                  ) : null}
                 </div>
 
                 <div className="grid grid-cols-2 gap-2">
                   <button
                     type="button"
+                    disabled={!activeIsAdmin}
                     onClick={() => {
+                      if (!activeIsAdmin) return;
+                      setEditIsAuthorized(true);
                       setEditRole('admin');
                       setEditPermissions({
                         canManageUsers: true,
                         canManageCirculars: true,
                         canManageSchools: true,
+                        canAccessSchoolsDb: true,
                         canExportBackup: true,
                         canApproveTasks: true,
                       });
                     }}
-                    className={`p-2.5 rounded-xl border text-right transition-all flex items-center gap-2 cursor-pointer ${
+                    className={`p-2.5 rounded-xl border text-right transition-all flex items-center gap-2 ${
+                      !activeIsAdmin ? 'opacity-60 cursor-not-allowed' : 'cursor-pointer'
+                    } ${
                       editRole === 'admin' || isAhmedPermanent(editingUser)
                         ? 'border-amber-500 bg-amber-50/80 dark:bg-amber-950/40 ring-2 ring-amber-500/30'
                         : 'border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800'
@@ -1003,12 +1072,14 @@ export const UserSwitcherModal: React.FC<UserSwitcherModalProps> = ({
 
                   <button
                     type="button"
-                    disabled={isAhmedPermanent(editingUser)}
+                    disabled={isAhmedPermanent(editingUser) || !activeIsAdmin}
                     onClick={() => {
-                      if (!isAhmedPermanent(editingUser)) setEditRole('employee');
+                      if (!isAhmedPermanent(editingUser) && activeIsAdmin) {
+                        setEditRole('employee');
+                      }
                     }}
                     className={`p-2.5 rounded-xl border text-right transition-all flex items-center gap-2 ${
-                      isAhmedPermanent(editingUser)
+                      isAhmedPermanent(editingUser) || !activeIsAdmin
                         ? 'opacity-40 cursor-not-allowed border-slate-200 dark:border-slate-700 bg-slate-100 dark:bg-slate-800/40'
                         : editRole === 'employee'
                         ? 'border-emerald-600 bg-emerald-50/80 dark:bg-emerald-950/40 ring-2 ring-emerald-500/30 cursor-pointer'
@@ -1050,6 +1121,12 @@ export const UserSwitcherModal: React.FC<UserSwitcherModalProps> = ({
                         icon: School,
                       },
                       {
+                        key: 'canAccessSchoolsDb' as keyof UserPermissions,
+                        label: 'قاعدة المدارس',
+                        desc: 'الاطلاع والبحث في دليل أرقام القواعد المدرسية الرسمية (DB_No)',
+                        icon: Building,
+                      },
+                      {
                         key: 'canExportBackup' as keyof UserPermissions,
                         label: 'تصدير واسترجاع قاعدة البيانات',
                         desc: 'حفظ نسخ احتياطية للمنظومة واسترجاع السجلات',
@@ -1079,13 +1156,19 @@ export const UserSwitcherModal: React.FC<UserSwitcherModalProps> = ({
                         >
                           <input
                             type="checkbox"
-                            disabled={editRole === 'admin' || isAhmedPermanent(editingUser)}
+                            disabled={!activeIsAdmin || editRole === 'admin' || isAhmedPermanent(editingUser)}
                             checked={isChecked}
                             onChange={(e) => {
-                              setEditPermissions({
+                              const nextPerms: UserPermissions = {
                                 ...editPermissions,
                                 [p.key]: e.target.checked,
-                              });
+                              };
+                              setEditPermissions(nextPerms);
+                              if (e.target.checked) {
+                                setEditIsAuthorized(true);
+                              } else if (!Object.values(nextPerms).some(Boolean) && editRole !== 'admin') {
+                                setEditIsAuthorized(false);
+                              }
                             }}
                             className="mt-1 rounded text-emerald-600 focus:ring-emerald-500 h-4 w-4"
                           />
@@ -1325,13 +1408,17 @@ export const UserSwitcherModal: React.FC<UserSwitcherModalProps> = ({
                       const role = e.target.value as 'admin' | 'employee';
                       setNewRole(role);
                       if (role === 'admin') {
+                        setNewIsAuthorized(true);
                         setNewPermissions({
                           canManageUsers: true,
                           canManageCirculars: true,
                           canManageSchools: true,
+                          canAccessSchoolsDb: true,
                           canExportBackup: true,
                           canApproveTasks: true,
                         });
+                      } else {
+                        setNewIsAuthorized(false);
                       }
                     }}
                     className="w-full px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-xs font-bold text-slate-900 dark:text-white focus:ring-2 focus:ring-emerald-500/40 focus:outline-none"
@@ -1561,6 +1648,12 @@ export const UserSwitcherModal: React.FC<UserSwitcherModalProps> = ({
                                   active: isAdmin || !!perms.canManageSchools,
                                 },
                                 {
+                                  key: 'canAccessSchoolsDb' as keyof UserPermissions,
+                                  label: 'قاعدة المدارس',
+                                  icon: Building,
+                                  active: isAdmin || !!perms.canAccessSchoolsDb,
+                                },
+                                {
                                   key: 'canExportBackup' as keyof UserPermissions,
                                   label: 'تصدير النسخ الاحتياطية',
                                   icon: Database,
@@ -1574,7 +1667,7 @@ export const UserSwitcherModal: React.FC<UserSwitcherModalProps> = ({
                                 },
                               ].map((perm) => {
                                 const IconComponent = perm.icon;
-                                const canToggle = isDelegated && !isAdmin && !isAhmed;
+                                const canToggle = activeIsAdmin && !isAdmin && !isAhmed;
                                 return (
                                   <button
                                     key={perm.key}
@@ -1584,9 +1677,15 @@ export const UserSwitcherModal: React.FC<UserSwitcherModalProps> = ({
                                     className={`p-2 rounded-xl border text-right transition-all flex items-center justify-between text-xs ${
                                       perm.active
                                         ? 'border-emerald-300 dark:border-emerald-700/80 bg-emerald-50/70 dark:bg-emerald-950/40 text-emerald-950 dark:text-emerald-200'
-                                        : 'border-slate-200 dark:border-slate-800 bg-slate-50/50 dark:bg-slate-800/30 text-slate-400 opacity-60'
+                                        : 'border-slate-200 dark:border-slate-800 bg-slate-50/50 dark:bg-slate-800/30 text-slate-500 dark:text-slate-400 hover:opacity-100 opacity-85'
                                     } ${canToggle ? 'cursor-pointer hover:border-emerald-500' : 'cursor-default'}`}
-                                    title={!isDelegated ? 'غير مفوض - يجب منح التفويض أولاً' : isAdmin ? 'مفعلة تلقائياً لمدير النظام' : 'انقر للتبديل'}
+                                    title={
+                                      isAdmin
+                                        ? 'مفعلة تلقائياً لمدير النظام'
+                                        : !isDelegated
+                                        ? 'انقر لتفعيل التفويض ومنح هذه الصلاحية مباشرة'
+                                        : 'انقر للتبديل'
+                                    }
                                   >
                                     <div className="flex items-center gap-1.5 truncate">
                                       <IconComponent className={`w-3.5 h-3.5 shrink-0 ${perm.active ? 'text-emerald-600 dark:text-emerald-400' : 'text-slate-400'}`} />

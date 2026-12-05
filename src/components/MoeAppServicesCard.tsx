@@ -138,7 +138,9 @@ export const MoeAppServicesCard: React.FC<MoeAppServicesCardProps> = ({
       const raw = localStorage.getItem(storageKey);
       if (raw) {
         const parsed = JSON.parse(raw);
-        if (Array.isArray(parsed)) return parsed;
+        if (Array.isArray(parsed)) {
+          return parsed.filter((id): id is string => typeof id === 'string');
+        }
       }
     } catch {
       // ignore storage errors
@@ -152,7 +154,7 @@ export const MoeAppServicesCard: React.FC<MoeAppServicesCardProps> = ({
       if (raw) {
         const parsed = JSON.parse(raw);
         if (Array.isArray(parsed)) {
-          setPinnedIds(parsed);
+          setPinnedIds(parsed.filter((id): id is string => typeof id === 'string'));
           return;
         }
       }
@@ -178,8 +180,12 @@ export const MoeAppServicesCard: React.FC<MoeAppServicesCardProps> = ({
   const moeOfficialUrl = 'https://www.moe.edu.kw';
 
   const handleCopyLink = (url: string, id: string) => {
-    if (navigator.clipboard) {
-      navigator.clipboard.writeText(url);
+    try {
+      if (typeof navigator !== 'undefined' && navigator.clipboard?.writeText) {
+        void navigator.clipboard.writeText(url).catch(() => undefined);
+      }
+    } catch {
+      // ignore clipboard errors
     }
     setCopiedUrl(id);
     setTimeout(() => setCopiedUrl(null), 2200);
@@ -311,20 +317,24 @@ export const MoeAppServicesCard: React.FC<MoeAppServicesCardProps> = ({
         icon: Calendar,
         priority: false,
       },
-      {
-        id: 'schools_db_directory',
-        title: 'دليل المدارس وأرقام القواعد الرسمية (DB_No)',
-        desc: 'البحث الفوري عن مدارس الكويت بمراحلها وأرقام القواعد المعتمدة لتوثيق المعاملات والزيارات.',
-        category: 'admin',
-        categoryLabel: 'الشؤون الإدارية',
-        metaTag: 'قاعدة المدارس',
-        url: 'https://www.moe.edu.kw',
-        portalDomain: 'moe.edu.kw',
-        icon: Building,
-        priority: false,
-        internalAction: 'schoolsDb',
-        internalActionLabel: 'فتح أرقام القواعد',
-      },
+      ...(onOpenSchoolsDbModal
+        ? [
+            {
+              id: 'schools_db_directory',
+              title: 'دليل المدارس وأرقام القواعد الرسمية (DB_No)',
+              desc: 'البحث الفوري عن مدارس الكويت بمراحلها وأرقام القواعد المعتمدة لتوثيق المعاملات والزيارات (للمدير والمفوضين فقط).',
+              category: 'admin' as const,
+              categoryLabel: 'الشؤون الإدارية',
+              metaTag: 'قاعدة المدارس',
+              url: 'https://www.moe.edu.kw',
+              portalDomain: 'moe.edu.kw',
+              icon: Building,
+              priority: false,
+              internalAction: 'schoolsDb' as const,
+              internalActionLabel: 'فتح أرقام القواعد',
+            },
+          ]
+        : []),
       {
         id: 'student_grades',
         title: 'بوابة المربع الإلكتروني ونتائج الطلبة',
@@ -362,7 +372,7 @@ export const MoeAppServicesCard: React.FC<MoeAppServicesCardProps> = ({
         priority: false,
       },
     ],
-    [showCalendarPanel]
+    [showCalendarPanel, onOpenSchoolsDbModal]
   );
 
   const runInternalAction = (svc: MoeServiceItem) => {
@@ -447,32 +457,35 @@ export const MoeAppServicesCard: React.FC<MoeAppServicesCardProps> = ({
       id="moe-app-services-section"
       className={`rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 overflow-hidden transition-colors ${className}`}
     >
-      {/* Header Banner */}
-      <div className="p-5 sm:p-6 bg-slate-900 text-white border-b border-slate-800">
+      {/* Clean Executive Light/Dark Adaptive Header */}
+      <div className="px-4 sm:px-6 py-5 bg-white dark:bg-slate-900 border-b border-slate-200 dark:border-slate-800">
         <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4">
           <div className="flex items-start sm:items-center gap-3.5">
-            <div className="p-0.5 rounded-2xl bg-gradient-to-br from-amber-300 via-amber-400 to-amber-600 shrink-0 shadow-md">
+            <div className="w-12 h-12 sm:w-14 sm:h-14 rounded-2xl overflow-hidden border border-slate-200 dark:border-slate-700 bg-slate-100 dark:bg-slate-800 shrink-0">
               <img
                 src="/assets/aistudio/______________50906eb8.jpeg"
                 alt="شعار العاصمة"
-                className="w-14 h-14 sm:w-16 sm:h-16 rounded-[14px] object-cover block"
+                referrerPolicy="no-referrer"
+                className="w-full h-full object-cover block"
               />
             </div>
 
             <div className="space-y-1">
-              <div className="flex flex-wrap items-center gap-2 text-xs text-emerald-400 font-medium">
-                <span>العاصمة · منظومة إنجاز</span>
+              <div className="flex flex-wrap items-center gap-2 text-xs font-semibold text-slate-500 dark:text-slate-400">
+                <span className="text-emerald-700 dark:text-emerald-400 font-bold">
+                  العاصمة · منظومة إنجاز
+                </span>
                 <span aria-hidden="true">·</span>
-                <span className="tabular-nums text-slate-300">
+                <span className="font-mono tabular-nums">
                   {moeServices.length} خدمة وأداة مرجعية
                 </span>
               </div>
 
-              <h3 className="text-lg sm:text-xl font-bold text-white tracking-tight">
+              <h3 className="text-base sm:text-lg font-black text-slate-900 dark:text-white tracking-tight">
                 دليل الروابط والخدمات السريعة — العاصمة
               </h3>
 
-              <p className="text-xs sm:text-sm text-slate-300 max-w-2xl leading-relaxed">
+              <p className="text-xs text-slate-600 dark:text-slate-400 max-w-2xl leading-relaxed">
                 أداة تنظيمية مستقلة تجمع الأدوات الداخلية لحساب الدوام والنماذج مع روابط مرجعية سريعة للبوابات الإلكترونية العامة، ولا تمثل جهة حكومية رسمية.
               </p>
             </div>
@@ -484,7 +497,7 @@ export const MoeAppServicesCard: React.FC<MoeAppServicesCardProps> = ({
               href={moeOfficialUrl}
               target="_blank"
               rel="noopener noreferrer"
-              className="px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white font-bold text-xs transition-colors flex items-center gap-1.5 whitespace-nowrap shrink-0"
+              className="h-9 px-4 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white font-bold text-xs transition-colors inline-flex items-center gap-1.5 whitespace-nowrap shrink-0"
               title="فتح البوابة الإلكترونية الخارجية"
             >
               <span>زيارة البوابة الخارجية</span>

@@ -93,6 +93,8 @@ export interface PresenceCalculationOptions {
   permissionEnd?: string; // نهاية الاستئذان الصباحي (مثلاً "10:00" أو "09:30")
   middayPermissionStart?: string; // بداية الاستئذان أثناء الدوام
   middayPermissionEnd?: string; // نهاية الاستئذان أثناء الدوام
+  eveningPermissionStart?: string; // بداية الاستئذان نهاية الدوام
+  eveningPermissionEnd?: string; // نهاية الاستئذان نهاية الدوام
   reducedHoursReason?: ReducedHoursReason | null; // نوع تخفيف ساعات العمل
   reductionMinutes?: number; // مقدار تخفيف ساعات العمل بالدقائق
   presenceExemptionEnabled?: boolean; // تفعيل/إيقاف الإعفاء اليدوي (للمعاق نفسه والمكلف برعاية معاق فقط)
@@ -288,24 +290,48 @@ export function calculatePresenceProofTime(
     winStartMin: number,
     winEndMin: number
   ): PresenceProofCalculation => {
-    if (!hasPermission && options?.middayPermissionStart && options?.middayPermissionEnd) {
-      const msMatch = options.middayPermissionStart.trim().match(/(\d{1,2}):(\d{2})/);
-      const meMatch = options.middayPermissionEnd.trim().match(/(\d{1,2}):(\d{2})/);
-      if (msMatch && meMatch) {
-        const midStartMin = parseInt(msMatch[1], 10) * 60 + parseInt(msMatch[2], 10);
-        const midEndMin = parseInt(meMatch[1], 10) * 60 + parseInt(meMatch[2], 10);
-        if (midEndMin > midStartMin && midStartMin <= winStartMin && midEndMin >= winEndMin) {
-          const midStart24 = formatMinutes24(midStartMin);
-          const midEnd24 = formatMinutes24(midEndMin);
-          const reason = `معفى من بصمة التواجد — استئذان أثناء الدوام (${midStart24} – ${midEnd24}) يغطي الفترة (${res.presenceWindowRange24})`;
-          return {
-            ...res,
-            isExemptFromPresence: true,
-            exemptionReason: reason,
-            ruleText: reason,
-          };
-        }
+    const checkOverlapExemption = (
+      startStr?: string,
+      endStr?: string,
+      labelAr: string = 'استئذان أثناء الدوام'
+    ): PresenceProofCalculation | null => {
+      if (!startStr || !endStr) return null;
+      const msMatch = startStr.trim().match(/(\d{1,2}):(\d{2})/);
+      const meMatch = endStr.trim().match(/(\d{1,2}):(\d{2})/);
+      if (!msMatch || !meMatch) return null;
+      const permStartMin = parseInt(msMatch[1], 10) * 60 + parseInt(msMatch[2], 10);
+      const permEndMin = parseInt(meMatch[1], 10) * 60 + parseInt(meMatch[2], 10);
+      // Any overlap between permission and presence proof window grants automatic exemption
+      if (permEndMin > permStartMin && permStartMin <= winEndMin && permEndMin >= winStartMin) {
+        const permStart12 = formatMinutes12Ar(permStartMin);
+        const permEnd12 = formatMinutes12Ar(permEndMin);
+        const isFull = permStartMin <= winStartMin && permEndMin >= winEndMin;
+        const overlapDesc = isFull ? 'يغطي نافذة التواجد بالكامل' : 'يتداخل مع نافذة التواجد';
+        const reason = `معفي من بصمة التواجد — ${labelAr} (${permStart12} – ${permEnd12}) ${overlapDesc} (${res.presenceWindowRange24})`;
+        return {
+          ...res,
+          isExemptFromPresence: true,
+          exemptionReason: reason,
+          ruleText: reason,
+        };
       }
+      return null;
+    };
+
+    if (!hasPermission) {
+      const middayExempt = checkOverlapExemption(
+        options?.middayPermissionStart,
+        options?.middayPermissionEnd,
+        'استئذان أثناء الدوام'
+      );
+      if (middayExempt) return middayExempt;
+
+      const eveningExempt = checkOverlapExemption(
+        options?.eveningPermissionStart,
+        options?.eveningPermissionEnd,
+        'استئذان نهاية الدوام'
+      );
+      if (eveningExempt) return eveningExempt;
     }
     return applyReducedExemption(res);
   };
@@ -469,12 +495,18 @@ export interface WorkPermissionExemptionEvaluation {
   presenceWindowRange24: string;
   presenceWindowRange12Ar: string;
   isExemptFromPresence: boolean;
+  isPartialOverlap: boolean;
+  availablePresenceSlotsAr: string[];
   exemptionBasis:
     | 'morning_permission_coverage'
     | 'morning_arrival_in_window'
     | 'midday_full_coverage'
+    | 'midday_overlap_coverage'
+    | 'evening_full_coverage'
+    | 'evening_overlap_coverage'
     | 'none';
   isOfficialBracket: boolean;
+  verdictShortAr: string;
   statusLabelAr: string;
   reasonAr: string;
 }
@@ -487,7 +519,7 @@ export interface WorkPermissionExemptionEvaluation {
  * - Morning permission 08:00 -> (10:01 - 11:00)
  * - Any other manual morning start -> (+2:01) for 1 hour, strictly capped at (10:01 - 11:00)
  * Exemption is granted when the permission end OR recorded arrival covers/falls within the window,
- * or when a midday permission covers the entire computed presence window.
+ * or when a midday/evening permission covers the entire computed presence window.
  */
 export function evaluateWorkPermissionPresenceExemption(params: {
   type: 'morning' | 'midday' | 'evening';
@@ -530,8 +562,11 @@ export function evaluateWorkPermissionPresenceExemption(params: {
         presenceWindowRange24: range24,
         presenceWindowRange12Ar: range12Ar,
         isExemptFromPresence: false,
+        isPartialOverlap: false,
+        availablePresenceSlotsAr: [],
         exemptionBasis: 'none',
         isOfficialBracket,
+        verdictShortAr: 'وقت غير صالح',
         statusLabelAr: 'وقت غير صالح',
         reasonAr: 'يجب أن يكون وقت نهاية الاستئذان بعد وقت البداية.',
       };
@@ -552,10 +587,15 @@ export function evaluateWorkPermissionPresenceExemption(params: {
         presenceWindowRange24: range24,
         presenceWindowRange12Ar: range12Ar,
         isExemptFromPresence: true,
+        isPartialOverlap: false,
+        availablePresenceSlotsAr: [],
         exemptionBasis: 'morning_permission_coverage',
         isOfficialBracket,
+        verdictShortAr: 'معفي من بصمة التواجد ✓',
         statusLabelAr: 'معفي من بصمة التواجد تلقائياً ✓',
-        reasonAr: `استئذان بداية ${start24} ص (${start24} – ${end24}) يغطي فترة التواجد (${winStart24} إلى ${winEnd24} ص) — معفي تلقائياً.`,
+        reasonAr: `استئذان بداية الدوام (${formatMinutes12Ar(startMin)} – ${formatMinutes12Ar(
+          endMin
+        )}) يمتد حتى/خلال فترة التواجد (${range12Ar}) — غير مطالب ببصمة التواجد.`,
       };
     }
 
@@ -570,10 +610,17 @@ export function evaluateWorkPermissionPresenceExemption(params: {
         presenceWindowRange24: range24,
         presenceWindowRange12Ar: range12Ar,
         isExemptFromPresence: true,
+        isPartialOverlap: false,
+        availablePresenceSlotsAr: [],
         exemptionBasis: 'morning_arrival_in_window',
         isOfficialBracket,
+        verdictShortAr: 'معفي من بصمة التواجد ✓',
         statusLabelAr: 'معفي من بصمة التواجد تلقائياً ✓',
-        reasonAr: `بصمة الحضور تقع ضمن/بعد فترة التواجد (${winStart24} إلى ${winEnd24} ص) مع استئذان ${start24} ص — معفي تلقائياً.`,
+        reasonAr: `بصمة الحضور (${formatMinutes12Ar(
+          arrivalMin
+        )}) تقع ضمن أو بعد بداية فترة التواجد (${range12Ar}) مع استئذان ${formatMinutes12Ar(
+          startMin
+        )} — غير مطالب ببصمة التواجد.`,
       };
     }
 
@@ -587,10 +634,17 @@ export function evaluateWorkPermissionPresenceExemption(params: {
       presenceWindowRange24: range24,
       presenceWindowRange12Ar: range12Ar,
       isExemptFromPresence: false,
+      isPartialOverlap: false,
+      availablePresenceSlotsAr: [`النافذة الكاملة: ${range12Ar} (60 دقيقة)`],
       exemptionBasis: 'none',
       isOfficialBracket,
-      statusLabelAr: 'يتطلب بصمة تواجد خلال الفترة',
-      reasonAr: `فترة التواجد لاستئذان ${start24} ص هي (${winStart24} إلى ${winEnd24} ص) — يتحقق الإعفاء إذا امتد الاستئذان أو وقعت بصمة الحضور خلالها.`,
+      verdictShortAr: 'يحتاج بصمة تواجد',
+      statusLabelAr: 'يحتاج بصمة تواجد خلال الفترة',
+      reasonAr: `انتهى الاستئذان الصباحي (${formatMinutes12Ar(
+        endMin
+      )}) قبل فتح نافذة التواجد (${range12Ar}) — لذا يحتاج بصمة تواجد خلال النافذة ما لم تقع بصمة العودة الساعة ${formatMinutes12Ar(
+        winStartMin
+      )} أو بعدها.`,
     };
   }
 
@@ -616,14 +670,28 @@ export function evaluateWorkPermissionPresenceExemption(params: {
       presenceWindowRange24: range24,
       presenceWindowRange12Ar: range12Ar,
       isExemptFromPresence: false,
+      isPartialOverlap: false,
+      availablePresenceSlotsAr: [],
       exemptionBasis: 'none',
       isOfficialBracket: false,
+      verdictShortAr: 'وقت غير صالح',
       statusLabelAr: 'وقت غير صالح',
       reasonAr: 'يجب أن يكون وقت نهاية الاستئذان بعد وقت البداية.',
     };
   }
 
-  if (params.type === 'midday' && startMin <= winStartMin && endMin >= winEndMin) {
+  const hasOverlap = startMin <= winEndMin && endMin >= winStartMin;
+  const isFullCoverage = startMin <= winStartMin && endMin >= winEndMin;
+
+  if (hasOverlap) {
+    const isEveningCover = params.type === 'evening';
+    const overlapStartMin = Math.max(startMin, winStartMin);
+    const overlapEndMin = Math.min(endMin, winEndMin);
+    const overlapRange12 = `${formatMinutes12Ar(overlapStartMin)} – ${formatMinutes12Ar(
+      overlapEndMin
+    )}`;
+    const typeLabelAr = isEveningCover ? 'استئذان نهاية الدوام' : 'استئذان أثناء الدوام';
+
     return {
       isValidRange: true,
       durationMinutes: diffMin,
@@ -634,10 +702,27 @@ export function evaluateWorkPermissionPresenceExemption(params: {
       presenceWindowRange24: range24,
       presenceWindowRange12Ar: range12Ar,
       isExemptFromPresence: true,
-      exemptionBasis: 'midday_full_coverage',
+      isPartialOverlap: !isFullCoverage,
+      availablePresenceSlotsAr: [],
+      exemptionBasis: isEveningCover
+        ? isFullCoverage
+          ? 'evening_full_coverage'
+          : 'evening_overlap_coverage'
+        : isFullCoverage
+        ? 'midday_full_coverage'
+        : 'midday_overlap_coverage',
       isOfficialBracket: false,
-      statusLabelAr: 'معفي من بصمة التواجد تلقائياً ✓',
-      reasonAr: `استئذان أثناء الدوام (${start24} – ${end24}) يغطي كامل فترة التواجد (${winStart24} إلى ${winEnd24} ص) — معفي تلقائياً.`,
+      verdictShortAr: 'معفي من بصمة التواجد ✓',
+      statusLabelAr: isFullCoverage
+        ? 'معفي من بصمة التواجد تلقائياً ✓'
+        : 'معفي من بصمة التواجد (تداخل مع النافذة) ✓',
+      reasonAr: isFullCoverage
+        ? `${typeLabelAr} (${formatMinutes12Ar(startMin)} – ${formatMinutes12Ar(
+            endMin
+          )}) يغطي كامل فترة التواجد (${range12Ar}) — معفي تلقائياً من بصمة التواجد.`
+        : `${typeLabelAr} (${formatMinutes12Ar(startMin)} – ${formatMinutes12Ar(
+            endMin
+          )}) يتداخل مع نافذة التواجد (${range12Ar}) في الفترة (${overlapRange12}) — معفي تلقائياً من بصمة التواجد.`,
     };
   }
 
@@ -651,15 +736,85 @@ export function evaluateWorkPermissionPresenceExemption(params: {
     presenceWindowRange24: range24,
     presenceWindowRange12Ar: range12Ar,
     isExemptFromPresence: false,
+    isPartialOverlap: false,
+    availablePresenceSlotsAr: [`النافذة الكاملة: ${range12Ar} (60 دقيقة)`],
     exemptionBasis: 'none',
     isOfficialBracket: false,
+    verdictShortAr: 'يحتاج بصمة تواجد',
     statusLabelAr:
-      params.type === 'evening' ? 'استئذان نهاية الدوام (لا يعفي من التواجد)' : 'لا يغطي كامل فترة التواجد',
+      params.type === 'evening'
+        ? 'يحتاج بصمة تواجد (استئذان نهاية الدوام)'
+        : 'يحتاج بصمة تواجد (خارج نافذة التواجد)',
     reasonAr:
       params.type === 'evening'
-        ? `تبقى نافذة بصمة التواجد الصباحية (${winStart24} إلى ${winEnd24} ص) كما هي.`
-        : `يلزم إثبات التواجد خلال (${winStart24} إلى ${winEnd24} ص) لعدم تغطية الاستئذان لكامل الفترة.`,
+        ? `تبقى نافذة بصمة التواجد الصباحية (${range12Ar}) مطلوبة لأن استئذان نهاية الدوام (${formatMinutes12Ar(
+            startMin
+          )} – ${formatMinutes12Ar(endMin)}) يقع بعد انتهاء فترة التواجد.`
+        : `يلزم إثبات التواجد خلال (${range12Ar}) لأن الاستئذان (${formatMinutes12Ar(
+            startMin
+          )} – ${formatMinutes12Ar(endMin)}) لا يتداخل مع نافذة التواجد.`,
   };
+}
+
+export interface FlexibleMorningComparisonRow {
+  bracketStart24: '07:00' | '07:30' | '08:00';
+  bracketLabelAr: string;
+  durationHours: 1 | 2 | 3;
+  durationLabelAr: string;
+  endTime24: string;
+  endTime12Ar: string;
+  presenceWindowRange24: string;
+  presenceWindowRange12Ar: string;
+  isExemptFromPresence: boolean;
+  verdictShortAr: string;
+  noteAr: string;
+  femaleDeparture12: string;
+  maleDeparture12: string;
+}
+
+/**
+ * Generates the complete instant comparison matrix for the 3 official flexible morning
+ * permission brackets (07:00, 07:30, 08:00) across 1h, 2h, and 3h durations.
+ */
+export function getFlexibleMorningPermissionComparisonMatrix(): FlexibleMorningComparisonRow[] {
+  const rows: FlexibleMorningComparisonRow[] = [];
+  const durations: (1 | 2 | 3)[] = [1, 2, 3];
+
+  for (const bracket of MORNING_PERMISSION_BRACKETS) {
+    const startMin = parseHHMMToMinutes(bracket.start, 7 * 60);
+    for (const hrs of durations) {
+      const endMin = startMin + hrs * 60;
+      const end24 = formatMinutes24(endMin);
+      const evalRes = evaluateWorkPermissionPresenceExemption({
+        type: 'morning',
+        startTime24: bracket.start,
+        endTime24: end24,
+        arrivalTime24: null,
+      });
+
+      rows.push({
+        bracketStart24: bracket.start,
+        bracketLabelAr: bracket.label,
+        durationHours: hrs,
+        durationLabelAr: hrs === 1 ? 'ساعة واحدة' : hrs === 2 ? 'ساعتان' : '3 ساعات',
+        endTime24: end24,
+        endTime12Ar: formatMinutes12Ar(endMin),
+        presenceWindowRange24: evalRes.presenceWindowRange24,
+        presenceWindowRange12Ar: evalRes.presenceWindowRange12Ar,
+        isExemptFromPresence: evalRes.isExemptFromPresence,
+        verdictShortAr: evalRes.isExemptFromPresence ? 'معفي من بصمة التواجد ✓' : 'يحتاج بصمة تواجد',
+        noteAr: evalRes.isExemptFromPresence
+          ? 'نهاية الاستئذان تصل/تقع ضمن نافذة التواجد'
+          : `إلا إذا وقعت بصمة الحضور من ${formatMinutes12Ar(
+              parseHHMMToMinutes(evalRes.presenceWindowStart24, 9 * 60 + 1)
+            )} فأكثر`,
+        femaleDeparture12: bracket.femaleDeparture12,
+        maleDeparture12: bracket.maleDeparture12,
+      });
+    }
+  }
+
+  return rows;
 }
 
 /**
@@ -3377,6 +3532,7 @@ export function clampPresenceWindowTimes(
 
 export interface TeacherStagePermissionExemptionEvaluation {
   stage: SchoolStageType;
+  stageWorkMode: StageWorkMode;
   isValidRange: boolean;
   durationMinutes: number;
   durationHoursRounded: number;
@@ -3386,22 +3542,31 @@ export interface TeacherStagePermissionExemptionEvaluation {
   presenceWindowEnd24: string;
   presenceWindowRange24: string;
   presenceWindowRange12Ar: string;
+  effectiveAnchorTime24: string;
+  effectiveAnchorTime12Ar: string;
+  requiredDepartureTime24: string;
+  requiredDepartureTime12Ar: string;
   isExemptFromPresence: boolean;
+  isPartialOverlap: boolean;
+  availablePresenceSlotsAr: string[];
   exemptionBasis:
     | 'morning_permission_coverage'
     | 'morning_arrival_in_window'
     | 'midday_full_coverage'
+    | 'evening_full_coverage'
     | 'none';
+  verdictShortAr: string;
   statusLabelAr: string;
   reasonAr: string;
 }
 
 /**
- * Evaluate automatic Presence Proof (+2:01 for 60 mins) exemption for Teachers across all 4 MOE stages:
- * - رياض الأطفال (06:45 - 07:30)
- * - المرحلة الابتدائية (06:45 - 07:30)
- * - المرحلة المتوسطة (06:55 - 07:40)
- * - المرحلة الثانوية (07:10 - 07:55)
+ * Evaluate automatic Presence Proof (+2:01 for 60 mins) exemption for Teachers across all 4 stages
+ * in both Regular (العادي) and Flexible (المرن) work systems:
+ * - رياض الأطفال: عادي (06:45 - 07:15) / مرن (06:45 - 07:30)
+ * - المرحلة الابتدائية: عادي (06:45 - 07:15) / مرن (06:45 - 07:30)
+ * - المرحلة المتوسطة: عادي (07:00 - 07:30) / مرن (06:55 - 07:40)
+ * - المرحلة الثانوية: عادي (07:15 - 07:45) / مرن (07:10 - 07:55)
  */
 export function evaluateTeacherStagePermissionExemption(params: {
   stage: SchoolStageType;
@@ -3409,10 +3574,29 @@ export function evaluateTeacherStagePermissionExemption(params: {
   startTime24: string;
   endTime24: string;
   arrivalTime24?: string | null;
+  stageWorkMode?: StageWorkMode;
 }): TeacherStagePermissionExemptionEvaluation {
   const cfg = STAGE_FLEXIBLE_GRACE_CONFIGS[params.stage];
-  const stageGraceMin = parseHHMMToMinutes(cfg.graceStartMin24, 6 * 60 + 45);
-  const stageGraceMax = parseHHMMToMinutes(cfg.graceStartMax24, 7 * 60 + 30);
+  const resolvedMode: StageWorkMode = params.stageWorkMode || 'flexible';
+  const isRegular = resolvedMode === 'regular';
+
+  const regularCfg =
+    params.stage === 'رياض أطفال'
+      ? KINDERGARTEN_STAGE_WORK_SYSTEMS.regular
+      : params.stage === 'ابتدائي'
+      ? PRIMARY_STAGE_WORK_SYSTEMS.regular
+      : params.stage === 'متوسط'
+      ? MIDDLE_STAGE_WORK_SYSTEMS.regular
+      : HIGH_STAGE_WORK_SYSTEMS.regular;
+
+  const stageGraceMin = parseHHMMToMinutes(
+    isRegular ? regularCfg.start24 : cfg.graceStartMin24,
+    6 * 60 + 45
+  );
+  const stageGraceMax = parseHHMMToMinutes(
+    isRegular ? regularCfg.arrivalGraceLimit24 : cfg.graceStartMax24,
+    7 * 60 + 30
+  );
   const maxPresenceStartMin = Math.min(stageGraceMax + 121, 10 * 60 + 1);
   const maxPresenceEndMin = Math.min(maxPresenceStartMin + 59, 11 * 60);
 
@@ -3424,6 +3608,12 @@ export function evaluateTeacherStagePermissionExemption(params: {
   const isValidRange = diffMin > 0;
   const durationHoursRounded = isValidRange ? Math.round((diffMin / 60) * 100) / 100 : 0;
 
+  const regularEndMin = parseHHMMToMinutes(regularCfg.end24, 13 * 60 + 15);
+  const computeDepartureMin = (anchorMin: number): number => {
+    if (isRegular) return regularEndMin;
+    return Math.max(anchorMin, stageGraceMin) + cfg.workDurationMinutes;
+  };
+
   if (params.type === 'morning') {
     const effectiveBase = Math.max(startMin, stageGraceMin);
     const winStartMin = Math.min(effectiveBase + 121, maxPresenceStartMin);
@@ -3432,10 +3622,16 @@ export function evaluateTeacherStagePermissionExemption(params: {
     const winEnd24 = formatMinutes24(winEndMin);
     const range24 = `${winStart24} - ${winEnd24}`;
     const range12Ar = `${formatMinutes12Ar(winStartMin)} – ${formatMinutes12Ar(winEndMin)}`;
+    const anchor24 = formatMinutes24(effectiveBase);
+    const anchor12Ar = formatMinutes12Ar(effectiveBase);
+    const depMin = computeDepartureMin(effectiveBase);
+    const dep24 = formatMinutes24(depMin);
+    const dep12Ar = formatMinutes12Ar(depMin);
 
     if (!isValidRange) {
       return {
         stage: params.stage,
+        stageWorkMode: resolvedMode,
         isValidRange: false,
         durationMinutes: 0,
         durationHoursRounded: 0,
@@ -3445,8 +3641,15 @@ export function evaluateTeacherStagePermissionExemption(params: {
         presenceWindowEnd24: winEnd24,
         presenceWindowRange24: range24,
         presenceWindowRange12Ar: range12Ar,
+        effectiveAnchorTime24: anchor24,
+        effectiveAnchorTime12Ar: anchor12Ar,
+        requiredDepartureTime24: dep24,
+        requiredDepartureTime12Ar: dep12Ar,
         isExemptFromPresence: false,
+        isPartialOverlap: false,
+        availablePresenceSlotsAr: [],
         exemptionBasis: 'none',
+        verdictShortAr: 'وقت غير صالح',
         statusLabelAr: 'وقت غير صالح',
         reasonAr: 'يجب أن يكون وقت نهاية الاستئذان بعد وقت البداية.',
       };
@@ -3462,6 +3665,7 @@ export function evaluateTeacherStagePermissionExemption(params: {
     if (permCoversWindow) {
       return {
         stage: params.stage,
+        stageWorkMode: resolvedMode,
         isValidRange: true,
         durationMinutes: diffMin,
         durationHoursRounded,
@@ -3471,16 +3675,26 @@ export function evaluateTeacherStagePermissionExemption(params: {
         presenceWindowEnd24: winEnd24,
         presenceWindowRange24: range24,
         presenceWindowRange12Ar: range12Ar,
+        effectiveAnchorTime24: anchor24,
+        effectiveAnchorTime12Ar: anchor12Ar,
+        requiredDepartureTime24: dep24,
+        requiredDepartureTime12Ar: dep12Ar,
         isExemptFromPresence: true,
+        isPartialOverlap: false,
+        availablePresenceSlotsAr: [],
         exemptionBasis: 'morning_permission_coverage',
+        verdictShortAr: 'معفي من بصمة التواجد ✓',
         statusLabelAr: 'معفي من بصمة التواجد تلقائياً ✓',
-        reasonAr: `استئذان بداية الدوام (${start24} – ${end24}) لمرحلة ${cfg.shortTitle} يغطي فترة التواجد (${winStart24} إلى ${winEnd24}) — معفي تلقائياً.`,
+        reasonAr: `استئذان بداية الدوام (${formatMinutes12Ar(startMin)} – ${formatMinutes12Ar(
+          endMin
+        )}) لمرحلة ${cfg.shortTitle} يمتد حتى/خلال فترة التواجد (${range12Ar}) — غير مطالب ببصمة التواجد.`,
       };
     }
 
     if (arrivalCoversWindow) {
       return {
         stage: params.stage,
+        stageWorkMode: resolvedMode,
         isValidRange: true,
         durationMinutes: diffMin,
         durationHoursRounded,
@@ -3490,15 +3704,25 @@ export function evaluateTeacherStagePermissionExemption(params: {
         presenceWindowEnd24: winEnd24,
         presenceWindowRange24: range24,
         presenceWindowRange12Ar: range12Ar,
+        effectiveAnchorTime24: anchor24,
+        effectiveAnchorTime12Ar: anchor12Ar,
+        requiredDepartureTime24: dep24,
+        requiredDepartureTime12Ar: dep12Ar,
         isExemptFromPresence: true,
+        isPartialOverlap: false,
+        availablePresenceSlotsAr: [],
         exemptionBasis: 'morning_arrival_in_window',
+        verdictShortAr: 'معفي من بصمة التواجد ✓',
         statusLabelAr: 'معفي من بصمة التواجد تلقائياً ✓',
-        reasonAr: `بصمة الحضور المسجلة تقع ضمن أو بعد فترة التواجد (${winStart24} إلى ${winEnd24}) لمرحلة ${cfg.shortTitle} — معفي تلقائياً.`,
+        reasonAr: `بصمة الحضور (${formatMinutes12Ar(
+          arrivalMin
+        )}) وقعت ضمن أو بعد بداية فترة التواجد (${range12Ar}) لمرحلة ${cfg.shortTitle} — غير مطالب ببصمة التواجد.`,
       };
     }
 
     return {
       stage: params.stage,
+      stageWorkMode: resolvedMode,
       isValidRange: true,
       durationMinutes: diffMin,
       durationHoursRounded,
@@ -3508,15 +3732,30 @@ export function evaluateTeacherStagePermissionExemption(params: {
       presenceWindowEnd24: winEnd24,
       presenceWindowRange24: range24,
       presenceWindowRange12Ar: range12Ar,
+      effectiveAnchorTime24: anchor24,
+      effectiveAnchorTime12Ar: anchor12Ar,
+      requiredDepartureTime24: dep24,
+      requiredDepartureTime12Ar: dep12Ar,
       isExemptFromPresence: false,
+      isPartialOverlap: false,
+      availablePresenceSlotsAr: [`النافذة الكاملة: ${range12Ar} (60 دقيقة)`],
       exemptionBasis: 'none',
-      statusLabelAr: 'يتطلب بصمة تواجد خلال الفترة',
-      reasonAr: `فترة التواجد المحتسبة لمرحلة ${cfg.shortTitle} هي (${winStart24} إلى ${winEnd24}) — يتحقق الإعفاء إذا امتد الاستئذان أو وقعت العودة خلالها.`,
+      verdictShortAr: 'مطلوب بصمة التواجد',
+      statusLabelAr: 'مطلوب بصمة تواجد خلال الفترة',
+      reasonAr: `انتهى الاستئذان الصباحي (${formatMinutes12Ar(
+        endMin
+      )}) قبل فتح نافذة التواجد (${range12Ar}) لمرحلة ${
+        cfg.shortTitle
+      } — لذا يلزم إثبات التواجد خلال النافذة ما لم تقع بصمة الحضور الفعلية الساعة ${formatMinutes12Ar(
+        winStartMin
+      )} أو بعدها.`,
     };
   }
 
   // Midday or Evening permission: anchor to recorded arrival or stage official start
-  const defaultBasis = STAGE_PRESENCE_CONFIGS[params.stage].officialStart24;
+  const defaultBasis = isRegular
+    ? regularCfg.start24
+    : STAGE_PRESENCE_CONFIGS[params.stage].officialStart24;
   const arrivalMin = parseHHMMToMinutes(params.arrivalTime24 || defaultBasis, stageGraceMin);
   const effectiveArrival = Math.max(arrivalMin, stageGraceMin);
   const winStartMin = Math.min(effectiveArrival + 121, maxPresenceStartMin);
@@ -3525,10 +3764,16 @@ export function evaluateTeacherStagePermissionExemption(params: {
   const winEnd24 = formatMinutes24(winEndMin);
   const range24 = `${winStart24} - ${winEnd24}`;
   const range12Ar = `${formatMinutes12Ar(winStartMin)} – ${formatMinutes12Ar(winEndMin)}`;
+  const anchor24 = formatMinutes24(effectiveArrival);
+  const anchor12Ar = formatMinutes12Ar(effectiveArrival);
+  const depMin = computeDepartureMin(effectiveArrival);
+  const dep24 = formatMinutes24(depMin);
+  const dep12Ar = formatMinutes12Ar(depMin);
 
   if (!isValidRange) {
     return {
       stage: params.stage,
+      stageWorkMode: resolvedMode,
       isValidRange: false,
       durationMinutes: 0,
       durationHoursRounded: 0,
@@ -3538,16 +3783,26 @@ export function evaluateTeacherStagePermissionExemption(params: {
       presenceWindowEnd24: winEnd24,
       presenceWindowRange24: range24,
       presenceWindowRange12Ar: range12Ar,
+      effectiveAnchorTime24: anchor24,
+      effectiveAnchorTime12Ar: anchor12Ar,
+      requiredDepartureTime24: dep24,
+      requiredDepartureTime12Ar: dep12Ar,
       isExemptFromPresence: false,
+      isPartialOverlap: false,
+      availablePresenceSlotsAr: [],
       exemptionBasis: 'none',
+      verdictShortAr: 'وقت غير صالح',
       statusLabelAr: 'وقت غير صالح',
       reasonAr: 'يجب أن يكون وقت نهاية الاستئذان بعد وقت البداية.',
     };
   }
 
-  if (params.type === 'midday' && startMin <= winStartMin && endMin >= winEndMin) {
+  // Full coverage of the 60-minute presence window grants automatic exemption (midday OR short-day evening)
+  if (startMin <= winStartMin && endMin >= winEndMin) {
+    const isEveningCover = params.type === 'evening';
     return {
       stage: params.stage,
+      stageWorkMode: resolvedMode,
       isValidRange: true,
       durationMinutes: diffMin,
       durationHoursRounded,
@@ -3557,15 +3812,64 @@ export function evaluateTeacherStagePermissionExemption(params: {
       presenceWindowEnd24: winEnd24,
       presenceWindowRange24: range24,
       presenceWindowRange12Ar: range12Ar,
+      effectiveAnchorTime24: anchor24,
+      effectiveAnchorTime12Ar: anchor12Ar,
+      requiredDepartureTime24: dep24,
+      requiredDepartureTime12Ar: dep12Ar,
       isExemptFromPresence: true,
-      exemptionBasis: 'midday_full_coverage',
+      isPartialOverlap: false,
+      availablePresenceSlotsAr: [],
+      exemptionBasis: isEveningCover ? 'evening_full_coverage' : 'midday_full_coverage',
+      verdictShortAr: 'معفي من بصمة التواجد ✓',
       statusLabelAr: 'معفي من بصمة التواجد تلقائياً ✓',
-      reasonAr: `استئذان أثناء الدوام (${start24} – ${end24}) يغطي كامل نافذة التواجد (${winStart24} إلى ${winEnd24}) — معفي تلقائياً.`,
+      reasonAr: isEveningCover
+        ? `استئذان نهاية الدوام (${formatMinutes12Ar(startMin)} – ${formatMinutes12Ar(
+            endMin
+          )}) يغطي كامل نافذة التواجد (${range12Ar}) لمرحلة ${cfg.shortTitle} — معفي تلقائياً.`
+        : `استئذان أثناء الدوام (${formatMinutes12Ar(startMin)} – ${formatMinutes12Ar(
+            endMin
+          )}) يغطي كامل نافذة التواجد (${range12Ar}) — غير مطالب ببصمة التواجد.`,
     };
   }
 
+  // Check for partial overlap with the presence window so we show exact remaining open slots
+  const hasOverlap = startMin <= winEndMin && endMin >= winStartMin;
+  const availableSlots: string[] = [];
+  if (hasOverlap) {
+    if (startMin > winStartMin) {
+      const beforeEnd = Math.min(winEndMin, startMin - 1);
+      if (beforeEnd >= winStartMin) {
+        const mins = beforeEnd - winStartMin + 1;
+        availableSlots.push(
+          `قبل الخروج للاستئذان: ${formatMinutes12Ar(winStartMin)} – ${formatMinutes12Ar(
+            beforeEnd
+          )} (${mins} د)`
+        );
+      }
+    }
+    if (endMin < winEndMin) {
+      const afterStart = Math.max(winStartMin, endMin + 1);
+      if (afterStart <= winEndMin) {
+        const mins = winEndMin - afterStart + 1;
+        availableSlots.push(
+          `بعد العودة من الاستئذان: ${formatMinutes12Ar(afterStart)} – ${formatMinutes12Ar(
+            winEndMin
+          )} (${mins} د)`
+        );
+      }
+    }
+  } else {
+    availableSlots.push(`النافذة الكاملة: ${range12Ar} (60 دقيقة)`);
+  }
+
+  const partialSuffix =
+    hasOverlap && availableSlots.length > 0
+      ? ` — تداخل جزئي فقط؛ يجب التبصيم في الجزء المتبقي (${availableSlots.join(' أو ')}).`
+      : '';
+
   return {
     stage: params.stage,
+    stageWorkMode: resolvedMode,
     isValidRange: true,
     durationMinutes: diffMin,
     durationHoursRounded,
@@ -3575,16 +3879,28 @@ export function evaluateTeacherStagePermissionExemption(params: {
     presenceWindowEnd24: winEnd24,
     presenceWindowRange24: range24,
     presenceWindowRange12Ar: range12Ar,
+    effectiveAnchorTime24: anchor24,
+    effectiveAnchorTime12Ar: anchor12Ar,
+    requiredDepartureTime24: dep24,
+    requiredDepartureTime12Ar: dep12Ar,
     isExemptFromPresence: false,
+    isPartialOverlap: hasOverlap,
+    availablePresenceSlotsAr: availableSlots,
     exemptionBasis: 'none',
-    statusLabelAr:
-      params.type === 'evening'
-        ? 'استئذان نهاية الدوام (لا يعفي من التواجد)'
-        : 'لا يغطي كامل فترة التواجد',
+    verdictShortAr: 'مطلوب بصمة التواجد',
+    statusLabelAr: hasOverlap
+      ? 'مطلوب بصمة التواجد (تغطية جزئية لا تعفي)'
+      : params.type === 'evening'
+      ? 'مطلوب بصمة التواجد (استئذان نهاية الدوام)'
+      : 'مطلوب بصمة التواجد (خارج وقت الاستئذان)',
     reasonAr:
       params.type === 'evening'
-        ? `تبقى نافذة بصمة التواجد (${winStart24} إلى ${winEnd24}) كما هي لمرحلة ${cfg.shortTitle}.`
-        : `يلزم إثبات التواجد خلال (${winStart24} إلى ${winEnd24}) لعدم تغطية الاستئذان لكامل الفترة.`,
+        ? `تبقى نافذة بصمة التواجد (${range12Ar}) مطلوبة لمرحلة ${cfg.shortTitle}${
+            partialSuffix || ' لأن الاستئذان يقع بعد فترة التواجد.'
+          }`
+        : `يلزم إثبات التواجد خلال (${range12Ar}) لأن الاستئذان (${formatMinutes12Ar(
+            startMin
+          )} – ${formatMinutes12Ar(endMin)}) لا يغطي كامل الـ 60 دقيقة${partialSuffix}`,
   };
 }
 

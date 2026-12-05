@@ -178,6 +178,9 @@ export const aiSupportTickets = pgTable('ai_support_tickets', {
   aiRespondedAt: text('ai_responded_at').notNull(),
   ticketCreatedAt: text('ticket_created_at').notNull(),
   followUpsJson: text('follow_ups_json').notNull().default('[]'),
+  satisfactionRating: integer('satisfaction_rating'),
+  satisfactionHelpful: text('satisfaction_helpful'),
+  ratedAt: text('rated_at'),
   createdAt: timestamp('created_at').defaultNow(),
 });
 
@@ -214,6 +217,99 @@ export const achievements = pgTable('achievements', {
   createdAt: timestamp('created_at').defaultNow(),
 });
 
+export const circulars = pgTable('circulars', {
+  id: serial('id').primaryKey(),
+  circularId: text('circular_id').notNull().unique(),
+  decreeNumber: text('decree_number').notNull(),
+  title: text('title').notNull(),
+  issuer: text('issuer').notNull(),
+  issueDate: text('issue_date').notNull(),
+  category: text('category').notNull(),
+  imageUrl: text('image_url').notNull().default(''),
+  summary: text('summary').notNull().default(''),
+  tagsJson: text('tags_json').notNull().default('[]'),
+  isImportant: boolean('is_important').notNull().default(false),
+  uploadedBy: text('uploaded_by'),
+  fileType: text('file_type'),
+  pdfUrl: text('pdf_url'),
+  fileName: text('file_name'),
+  fileSize: text('file_size'),
+  fullText: text('full_text'),
+  decisionArticlesJson: text('decision_articles_json'),
+  signatoryTitle: text('signatory_title'),
+  circularCreatedAt: text('circular_created_at').notNull(),
+  createdAt: timestamp('created_at').defaultNow(),
+});
+
+export const schools = pgTable('schools', {
+  id: serial('id').primaryKey(),
+  schoolId: text('school_id').notNull().unique(),
+  name: text('name').notNull(),
+  stage: text('stage').notNull(),
+  district: text('district'),
+  dbNo: text('db_no'),
+  gender: text('gender'),
+  area: text('area'),
+  sequenceNo: integer('sequence_no'),
+  pdfSource: text('pdf_source'),
+  schoolCreatedAt: text('school_created_at').notNull(),
+  createdAt: timestamp('created_at').defaultNow(),
+});
+
+export const appNotifications = pgTable('app_notifications', {
+  id: serial('id').primaryKey(),
+  notificationId: text('notification_id').notNull().unique(),
+  targetAppUserId: text('target_app_user_id'), // null = all users, '__admins__' = all admins, else specific appUserId
+  title: text('title').notNull(),
+  message: text('message').notNull(),
+  type: text('type').notNull().default('system'),
+  priority: text('priority').notNull().default('normal'),
+  linkTab: text('link_tab'),
+  readByJson: text('read_by_json').notNull().default('[]'),
+  deletedByJson: text('deleted_by_json').notNull().default('[]'),
+  createdByAppUserId: text('created_by_app_user_id'),
+  notificationTimestamp: text('notification_timestamp').notNull(),
+  createdAt: timestamp('created_at').defaultNow(),
+});
+
+export const personalDocuments = pgTable('personal_documents', {
+  id: serial('id').primaryKey(),
+  docId: text('doc_id').notNull().unique(),
+  userUid: text('user_uid').notNull(),
+  appUserId: text('app_user_id').notNull(),
+  title: text('title').notNull(),
+  category: text('category').notNull(),
+  docYear: integer('doc_year').notNull(),
+  docDate: text('doc_date').notNull(),
+  issuer: text('issuer'),
+  notes: text('notes'),
+  fileName: text('file_name').notNull(),
+  mimeType: text('mime_type').notNull(),
+  fileSize: integer('file_size').notNull().default(0),
+  fileDataUrl: text('file_data_url').notNull(),
+  docCreatedAt: text('doc_created_at').notNull(),
+  createdAt: timestamp('created_at').defaultNow(),
+});
+
+export const smartwatchPushSubscriptions = pgTable('smartwatch_push_subscriptions', {
+  id: serial('id').primaryKey(),
+  endpoint: text('endpoint').notNull().unique(),
+  appUserId: text('app_user_id').notNull().default('default'),
+  p256dh: text('p256dh').notNull(),
+  authKey: text('auth_key').notNull(),
+  expirationTime: text('expiration_time'),
+  scheduleJson: text('schedule_json').notNull().default('{}'),
+  updatedAt: timestamp('updated_at').defaultNow().notNull(),
+  createdAt: timestamp('created_at').defaultNow().notNull(),
+});
+
+export const smartwatchPushConfig = pgTable('smartwatch_push_config', {
+  id: serial('id').primaryKey(),
+  configKey: text('config_key').notNull().unique(),
+  valueJson: text('value_json').notNull(),
+  updatedAt: timestamp('updated_at').defaultNow().notNull(),
+});
+
 export const usersRelations = relations(users, ({ many }) => ({
   presenceLogs: many(presenceLogs),
   tasks: many(tasks),
@@ -224,6 +320,14 @@ export const usersRelations = relations(users, ({ many }) => ({
   aiSupportTickets: many(aiSupportTickets),
   userActivityLogs: many(userActivityLogs),
   backupSnapshots: many(backupSnapshots),
+  personalDocuments: many(personalDocuments),
+}));
+
+export const personalDocumentsRelations = relations(personalDocuments, ({ one }) => ({
+  user: one(users, {
+    fields: [personalDocuments.appUserId],
+    references: [users.appUserId],
+  }),
 }));
 
 export const achievementsRelations = relations(achievements, ({ one }) => ({

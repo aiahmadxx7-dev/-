@@ -51,6 +51,7 @@ export const PWAInstallModal: React.FC<PWAInstallModalProps> = ({ isOpen, onClos
     isIOS ? 'ios' : 'android'
   );
   const [copied, setCopied] = useState(false);
+  const [copiedWrapped, setCopiedWrapped] = useState(false);
   const [installStatus, setInstallStatus] = useState<string | null>(null);
   const [isUpdating, setIsUpdating] = useState(false);
   const [updateNote, setUpdateNote] = useState<string | null>(null);
@@ -81,6 +82,14 @@ export const PWAInstallModal: React.FC<PWAInstallModalProps> = ({ isOpen, onClos
     navigator.clipboard.writeText(officialWebUrl).then(() => {
       setCopied(true);
       setTimeout(() => setCopied(false), 2500);
+    });
+  };
+
+  const handleCopyWrappedMessage = () => {
+    const wrappedText = `تطبيق منظومة إنجاز | العاصمة\nمتابعة البصمة والدوام المرن والإجازات وأرشيف المستندات:\n${officialWebUrl}`;
+    navigator.clipboard.writeText(wrappedText).then(() => {
+      setCopiedWrapped(true);
+      setTimeout(() => setCopiedWrapped(false), 2500);
     });
   };
 
@@ -263,10 +272,25 @@ export const PWAInstallModal: React.FC<PWAInstallModalProps> = ({ isOpen, onClos
             {/* Tab 1: Android Guide */}
             {activeTab === 'android' && (
               <div className="mt-3 p-4 rounded-2xl bg-slate-50 dark:bg-slate-800/50 border border-slate-200 dark:border-slate-700 space-y-3 animate-in fade-in">
-                <h4 className="text-xs font-bold text-slate-900 dark:text-white flex items-center gap-2">
-                  <Smartphone className="w-4 h-4 text-emerald-600" />
-                  خطوات التثبيت على أجهزة سامسونج وأندرويد (Chrome / Samsung Internet):
-                </h4>
+                <div className="flex flex-wrap items-center justify-between gap-2 pb-2.5 border-b border-slate-200/80 dark:border-slate-700/80">
+                  <div>
+                    <h4 className="text-xs font-bold text-slate-900 dark:text-white flex items-center gap-2">
+                      <Smartphone className="w-4 h-4 text-emerald-600" />
+                      تغليف وتثبيت التطبيق المستقل على أندرويد (WebAPK)
+                    </h4>
+                    <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">
+                      يُثبّت كتطبيق مستقل بالكامل بدون شريط المتصفح مع دعم تنبيهات البصمة.
+                    </p>
+                  </div>
+                  <a
+                    href="/api/app-wrapper/twa-manifest.json"
+                    download="twa-manifest.json"
+                    className="px-3 py-1.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-700 dark:text-slate-200 text-[11px] font-bold inline-flex items-center gap-1.5 transition-colors whitespace-nowrap shrink-0"
+                  >
+                    <Download className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400" />
+                    <span>حزمة APK/TWA</span>
+                  </a>
+                </div>
                 <ol className="text-xs text-slate-700 dark:text-slate-300 space-y-2 list-decimal list-inside pr-1 leading-relaxed">
                   <li>
                     اضغط على زر <strong>القائمة (الثلاث نقاط ⋮)</strong> في أعلى أو أسفل المتصفح.
@@ -284,16 +308,36 @@ export const PWAInstallModal: React.FC<PWAInstallModalProps> = ({ isOpen, onClos
               </div>
             )}
 
-            {/* Tab 2: iOS Guide */}
+            {/* Tab 2: iOS Guide + Direct .mobileconfig Standalone Wrapper */}
             {activeTab === 'ios' && (
-              <div className="mt-3 p-4 rounded-2xl bg-slate-50 dark:bg-slate-800/50 border border-slate-200 dark:border-slate-700 space-y-3 animate-in fade-in">
+              <div className="mt-3 p-4 rounded-2xl bg-slate-50 dark:bg-slate-800/50 border border-slate-200 dark:border-slate-700 space-y-3.5 animate-in fade-in">
+                {/* Direct iOS Standalone WebClip Wrapper Profile */}
+                <div className="p-3 rounded-xl border border-emerald-200 dark:border-emerald-800/80 bg-emerald-50/70 dark:bg-emerald-950/35 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
+                  <div className="min-w-0">
+                    <div className="text-xs font-bold text-slate-900 dark:text-white">
+                      تغليف مباشر للآيفون والآيباد (ملف تطبيق مستقل)
+                    </div>
+                    <p className="text-[11px] text-slate-600 dark:text-slate-300 mt-0.5 leading-relaxed">
+                      بعد التنزيل افتح <strong>الإعدادات ← تم تنزيل ملف التعريف ← تثبيت</strong> لتظهر أيقونة «إنجاز» بشاشة كاملة بدون شريط Safari.
+                    </p>
+                  </div>
+                  <a
+                    href="/api/app-wrapper/ios.mobileconfig"
+                    download="injaz-app.mobileconfig"
+                    className="px-3.5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold inline-flex items-center justify-center gap-1.5 transition-colors whitespace-nowrap shrink-0"
+                  >
+                    <Download className="w-3.5 h-3.5 shrink-0" />
+                    <span>تنزيل ملف الآيفون</span>
+                  </a>
+                </div>
+
                 <h4 className="text-xs font-bold text-slate-900 dark:text-white flex items-center gap-2">
                   <Share2 className="w-4 h-4 text-blue-600" />
-                  خطوات التثبيت على آيفون وآيباد (متصفح Safari):
+                  أو التثبيت اليدوي السريع عبر Safari:
                 </h4>
-                <ol className="text-xs text-slate-700 dark:text-slate-300 space-y-2.5 list-decimal list-inside pr-1 leading-relaxed">
+                <ol className="text-xs text-slate-700 dark:text-slate-300 space-y-2 list-decimal list-inside pr-1 leading-relaxed">
                   <li>
-                    افتح الرابط في متصفح <strong>Safari</strong> الرسمي.
+                    افتح الرابط المعتمد مباشرة في متصفح <strong>Safari</strong> الرسمي (وليس داخل متصفح واتساب الداخلي).
                   </li>
                   <li>
                     اضغط على زر <strong>المشاركة (Share ⎋)</strong> في أسفل شاشة الآيفون.
@@ -302,12 +346,19 @@ export const PWAInstallModal: React.FC<PWAInstallModalProps> = ({ isOpen, onClos
                     مرر للأسفل واضغط على <strong>«إضافة إلى الصفحة الرئيسية» (Add to Home Screen ⊞)</strong>.
                   </li>
                   <li>
-                    اضغط على <strong>«إضافة» (Add)</strong> في الزاوية العلوية اليسرى.
-                  </li>
-                  <li>
-                    سيتم تثبيت أيقونة التطبيق على شاشة الآيفون ليعمل كشاشة كاملة بدون شريط المتصفح.
+                    اضغط على <strong>«إضافة» (Add)</strong> ليعمل بشاشة كاملة بدون شريط المتصفح وبسرعة أعلى.
                   </li>
                 </ol>
+
+                {/* iOS Safari Security Cookie Tip */}
+                <div className="p-3 rounded-xl border border-amber-200 dark:border-amber-800/70 bg-amber-50/80 dark:bg-amber-950/30 space-y-1">
+                  <p className="text-[11px] font-bold text-amber-900 dark:text-amber-200">
+                    تنبيه لمستخدمي آيفون عند ظهور رسالة «security cookie / Action required»:
+                  </p>
+                  <p className="text-[11px] text-amber-800 dark:text-amber-300/90 leading-relaxed">
+                    افتح الرابط مباشرة في <strong>Safari</strong> واضغط <strong>Close and continue</strong>، وإذا تكررت الرسالة افتح <strong>الإعدادات ← Safari</strong> وتأكد من إيقاف <strong>حظر كل ملفات تعريف الارتباط</strong> و<strong>منع التتبع عبر المواقع</strong> ثم أعد فتح الرابط.
+                  </p>
+                </div>
               </div>
             )}
           </div>
@@ -380,14 +431,26 @@ export const PWAInstallModal: React.FC<PWAInstallModalProps> = ({ isOpen, onClos
                 {officialWebUrl}
               </span>
             </div>
-            <div className="flex items-center gap-1.5 shrink-0">
+            <div className="flex flex-wrap items-center gap-1.5 shrink-0">
+              <button
+                type="button"
+                onClick={handleCopyWrappedMessage}
+                className="px-3 py-1.5 rounded-xl border border-emerald-200 dark:border-emerald-800 bg-emerald-50/70 dark:bg-emerald-950/40 hover:bg-emerald-100 dark:hover:bg-emerald-900/50 text-emerald-800 dark:text-emerald-300 text-xs font-bold flex items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap"
+              >
+                {copiedWrapped ? (
+                  <Check className="w-3.5 h-3.5 text-emerald-600" />
+                ) : (
+                  <Share2 className="w-3.5 h-3.5" />
+                )}
+                <span>{copiedWrapped ? 'تم نسخ التغليف' : 'نسخ رابط مغلّف'}</span>
+              </button>
               <button
                 type="button"
                 onClick={handleCopyLink}
                 className="px-3 py-1.5 rounded-xl border border-slate-200 dark:border-slate-700 hover:bg-white dark:hover:bg-slate-800 text-slate-700 dark:text-slate-200 text-xs font-bold flex items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap"
               >
                 {copied ? <Check className="w-3.5 h-3.5 text-emerald-600" /> : <Copy className="w-3.5 h-3.5" />}
-                <span>{copied ? 'تم النسخ' : 'نسخ رابط الويب'}</span>
+                <span>{copied ? 'تم النسخ' : 'نسخ الرابط'}</span>
               </button>
               <a
                 href={officialWebUrl}

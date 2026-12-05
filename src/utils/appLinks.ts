@@ -4,11 +4,10 @@
  */
 
 import { useEffect, useState } from 'react';
-import QRCode from 'qrcode';
 import { SchoolStageType } from '../types.ts';
 import { TabType } from '../components/Navigation.tsx';
 import { TimetableTabType } from '../components/AllStagesSchoolTimetable.tsx';
-import { getCurrentGoogleIdToken } from '../lib/cloudSync.ts';
+import { getActiveAppSessionToken, getCurrentGoogleIdToken } from '../lib/cloudSync.ts';
 
 import {
   APP_OFFICIAL_WEB_URL,
@@ -23,8 +22,89 @@ export const APP_DEV_URL = APP_DEV_PREVIEW_URL;
 export const CUSTOM_OFFICIAL_WEB_URL_STORAGE_KEY = 'injaz_custom_official_web_url_v1';
 export const OFFICIAL_WEB_URL_UPDATED_EVENT = 'injaz:official-web-url-updated';
 
-export function normalizeValidWebUrl(rawUrl: string): string | null {
+const EXTERNAL_TRACKING_PARAMS = [
+  'sa',
+  'ust',
+  'usg',
+  'ved',
+  'opi',
+  'ei',
+  'source',
+  'rct',
+  'cd',
+  'cad',
+  'uact',
+  'fbclid',
+  'gclid',
+  'utm_source',
+  'utm_medium',
+  'utm_campaign',
+  'utm_term',
+  'utm_content',
+];
+
+export function isRedirectWrapperUrl(rawUrl: string): boolean {
+  const candidate = (rawUrl || '').trim();
+  if (!candidate) return false;
+  try {
+    const parsed = new URL(/^https?:\/\//i.test(candidate) ? candidate : `https://${candidate}`);
+    const host = parsed.hostname.toLowerCase();
+    const path = parsed.pathname.toLowerCase();
+    if ((/(^|\.)google\.[a-z.]+$/i.test(host) && path === '/url') && (parsed.searchParams.has('q') || parsed.searchParams.has('url'))) {
+      return true;
+    }
+    if ((host === 'l.facebook.com' || host === 'lm.facebook.com' || host === 'l.instagram.com') && parsed.searchParams.has('u')) {
+      return true;
+    }
+    return false;
+  } catch {
+    return false;
+  }
+}
+
+export function unwrapRedirectWebUrl(rawUrl: string): string {
   let candidate = (rawUrl || '').trim();
+  if (!candidate) return '';
+
+  // Prevent infinite loops on nested redirect wrappers (up to 3 hops)
+  for (let hop = 0; hop < 3; hop += 1) {
+    if (!/^https?:\/\//i.test(candidate) && /^[a-z0-9.-]+\.[a-z]{2,}/i.test(candidate)) {
+      candidate = `https://${candidate}`;
+    }
+    try {
+      const parsed = new URL(candidate);
+      const host = parsed.hostname.toLowerCase();
+      const path = parsed.pathname.toLowerCase();
+
+      if (/(^|\.)google\.[a-z.]+$/i.test(host) && path === '/url') {
+        const extracted = parsed.searchParams.get('q') || parsed.searchParams.get('url');
+        if (extracted && extracted.trim()) {
+          candidate = extracted.trim();
+          continue;
+        }
+      }
+
+      if (
+        (host === 'l.facebook.com' || host === 'lm.facebook.com' || host === 'l.instagram.com') &&
+        parsed.searchParams.has('u')
+      ) {
+        const extracted = parsed.searchParams.get('u');
+        if (extracted && extracted.trim()) {
+          candidate = extracted.trim();
+          continue;
+        }
+      }
+      break;
+    } catch {
+      break;
+    }
+  }
+
+  return candidate;
+}
+
+export function normalizeValidWebUrl(rawUrl: string): string | null {
+  let candidate = unwrapRedirectWebUrl(rawUrl);
   if (!candidate) return null;
   if (!/^https?:\/\//i.test(candidate) && /^[a-z0-9.-]+\.[a-z]{2,}/i.test(candidate)) {
     candidate = `https://${candidate}`;
@@ -37,6 +117,13 @@ export function normalizeValidWebUrl(rawUrl: string): string | null {
     if (!parsed.hostname || (!parsed.hostname.includes('.') && parsed.hostname !== 'localhost')) {
       return null;
     }
+    // Never allow a Google Redirect Notice wrapper URL to be saved or shared
+    if (/(^|\.)google\.[a-z.]+$/i.test(parsed.hostname) && parsed.pathname.toLowerCase() === '/url') {
+      return null;
+    }
+    for (const param of EXTERNAL_TRACKING_PARAMS) {
+      parsed.searchParams.delete(param);
+    }
     return parsed.pathname === '/' && !parsed.search && !parsed.hash
       ? parsed.origin
       : parsed.toString().replace(/\/+$/, '');
@@ -45,13 +132,56 @@ export function normalizeValidWebUrl(rawUrl: string): string | null {
   }
 }
 
+export function stripExternalTrackingParamsFromCurrentUrl(): void {
+  if (typeof window === 'undefined' || !window.history || !window.location) return;
+  try {
+    const current = new URL(window.location.href);
+    let changed = false;
+    for (const param of EXTERNAL_TRACKING_PARAMS) {
+      if (current.searchParams.has(param)) {
+        current.searchParams.delete(param);
+        changed = true;
+      }
+    }
+    if (changed) {
+      const cleanPath =
+        current.pathname +
+        (current.searchParams.toString() ? `?${current.searchParams.toString()}` : '') +
+        current.hash;
+      window.history.replaceState(window.history.state, '', cleanPath || '/');
+    }
+  } catch {
+    // Ignore history API restrictions
+  }
+}
+
+export function downloadDirectDesktopShortcut(rawUrl: string): void {
+  if (typeof document === 'undefined') return;
+  const cleanUrl = normalizeValidWebUrl(rawUrl) || APP_OFFICIAL_WEB_URL;
+  const content = `[InternetShortcut]\r\nURL=${cleanUrl}\r\n`;
+  const blob = new Blob([content], { type: 'application/internet-shortcut;charset=utf-8' });
+  const blobUrl = URL.createObjectURL(blob);
+  const link = document.createElement('a');
+  link.href = blobUrl;
+  link.download = 'Injaz-Direct-Open.url';
+  document.body.appendChild(link);
+  link.click();
+  document.body.removeChild(link);
+  setTimeout(() => URL.revokeObjectURL(blobUrl), 1500);
+}
+
 export function getOfficialWebUrl(): string {
   if (typeof window !== 'undefined') {
     try {
       const saved = localStorage.getItem(CUSTOM_OFFICIAL_WEB_URL_STORAGE_KEY);
       if (saved) {
         const normalized = normalizeValidWebUrl(saved);
-        if (normalized) return normalized;
+        if (normalized && !normalized.includes('remix-remix-8636.ai.studio')) {
+          return normalized;
+        }
+        if (normalized && normalized.includes('remix-remix-8636.ai.studio')) {
+          localStorage.removeItem(CUSTOM_OFFICIAL_WEB_URL_STORAGE_KEY);
+        }
       }
       const origin = window.location.origin;
       const host = window.location.hostname || '';
@@ -176,9 +306,12 @@ export async function persistOfficialWebUrlOnServer(
 
   try {
     const token = await getCurrentGoogleIdToken();
+    const sessionToken = getActiveAppSessionToken();
     const headers: Record<string, string> = { 'Content-Type': 'application/json' };
     if (token) {
       headers.Authorization = `Bearer ${token}`;
+    } else if (sessionToken) {
+      headers['x-app-session-token'] = sessionToken;
     }
     const res = await fetch('/api/app/official-url', {
       method: 'PUT',
@@ -211,9 +344,12 @@ export async function resetOfficialWebUrlOnServer(adminCredentials?: {
   const resetUrl = resetOfficialWebUrlLocal();
   try {
     const token = await getCurrentGoogleIdToken();
+    const sessionToken = getActiveAppSessionToken();
     const headers: Record<string, string> = { 'Content-Type': 'application/json' };
     if (token) {
       headers.Authorization = `Bearer ${token}`;
+    } else if (sessionToken) {
+      headers['x-app-session-token'] = sessionToken;
     }
     const res = await fetch('/api/app/official-url', {
       method: 'DELETE',
@@ -265,7 +401,11 @@ export function buildQuickShareWebLink({
   baseUrl: string;
   linkType: QuickShareLinkType;
 }): string {
-  const cleanBase = (baseUrl || getOfficialWebUrl()).trim().replace(/\/+$/, '');
+  const cleanBase = (
+    normalizeValidWebUrl(baseUrl) ||
+    normalizeValidWebUrl(getOfficialWebUrl()) ||
+    APP_OFFICIAL_WEB_URL
+  ).replace(/\/+$/, '');
   if (linkType === 'home') {
     return cleanBase;
   }
@@ -289,7 +429,9 @@ export type AppDeepLinkTarget =
   | 'tasks'
   | 'achievements'
   | 'aiAssistant'
-  | 'services';
+  | 'services'
+  | 'calendar'
+  | 'suggestions';
 
 export type TeacherSectionParam =
   | 'quotas'
@@ -345,6 +487,13 @@ export const APP_DEEP_LINK_DESTINATIONS: DeepLinkDestinationItem[] = [
     tab: 'leaves',
   },
   {
+    id: 'calendar',
+    label: 'الرزنامة والتقويم الدراسي الرسمي (مزامنة مباشرة)',
+    shortLabel: 'الرزنامة',
+    description: 'التقويم الدراسي التفاعلي لمواعيد بدء الدوام والامتحانات والعطل والتسجيل مع التصدير للتقويم',
+    tab: 'calendar',
+  },
+  {
     id: 'excellentWorkDays',
     label: 'عدد الأيام الفعلية للأعمال الممتازة للمعلمين',
     shortLabel: 'الأيام الفعلية',
@@ -388,6 +537,13 @@ export const APP_DEEP_LINK_DESTINATIONS: DeepLinkDestinationItem[] = [
     description: 'دليل المدارس ونماذج الاستئذان والإجازات وحاسبة الدوام',
     tab: 'services',
   },
+  {
+    id: 'suggestions',
+    label: 'الاقتراحات والاستفسارات',
+    shortLabel: 'الاقتراحات',
+    description: 'إرسال المقترحات التطويرية والاستفسارات ومتابعة الرد الرسمي مباشرة',
+    tab: 'suggestions',
+  },
 ];
 
 const VALID_TABS: ReadonlySet<TabType> = new Set<TabType>([
@@ -396,11 +552,13 @@ const VALID_TABS: ReadonlySet<TabType> = new Set<TabType>([
   'teacherAttendance',
   'overtime',
   'leaves',
+  'calendar',
   'tasks',
   'achievements',
   'aiAssistant',
   'services',
   'circulars',
+  'suggestions',
 ]);
 
 const VALID_TEACHER_SECTIONS: ReadonlySet<TeacherSectionParam> = new Set<TeacherSectionParam>([
@@ -440,7 +598,11 @@ export function buildAppDeepLink({
     APP_DEEP_LINK_DESTINATIONS.find((item) => item.id === target) ||
     APP_DEEP_LINK_DESTINATIONS[0];
 
-  const cleanBase = baseUrl.replace(/\/+$/, '');
+  const cleanBase = (
+    normalizeValidWebUrl(baseUrl) ||
+    normalizeValidWebUrl(getOfficialWebUrl()) ||
+    APP_OFFICIAL_WEB_URL
+  ).replace(/\/+$/, '');
   if (dest.id === 'home') {
     return cleanBase;
   }
@@ -581,6 +743,7 @@ export function buildWhatsAppShareHref(message: string): string {
 }
 
 export async function generateQrDataUrl(url: string): Promise<string> {
+  const QRCode = (await import('qrcode')).default;
   return QRCode.toDataURL(url, {
     width: 320,
     margin: 2,
@@ -606,6 +769,7 @@ export async function downloadBrandedQrPng({
   fileSlug?: string;
 }): Promise<void> {
   if (typeof document === 'undefined') return;
+  const QRCode = (await import('qrcode')).default;
 
   const dest =
     APP_DEEP_LINK_DESTINATIONS.find((item) => item.id === target) ||
@@ -695,3 +859,258 @@ export async function downloadBrandedQrPng({
   link.click();
   document.body.removeChild(link);
 }
+
+export function buildPackagedWhatsAppMessage({
+  title,
+  subtitle,
+  url,
+}: {
+  title: string;
+  subtitle: string;
+  url: string;
+}): string {
+  const cleanTitle = title.trim() || 'تطبيق إنجـــاز | بوابة المهام والدوام والخدمات';
+  const cleanSubtitle =
+    subtitle.trim() || 'بصمة الدوام المرن، الاستئذانات، الرزنامة الدراسية، والنشرات الرسمية';
+  return [
+    `📌 *${cleanTitle}*`,
+    cleanSubtitle,
+    `الإصدار الرسمي: ${APP_RELEASE_TAG}`,
+    '',
+    '🔗 رابط الدخول المباشر:',
+    url,
+    '',
+    'يمكنك فتح الرابط مباشرة عبر المتصفح أو تثبيته كأيقونة على الشاشة الرئيسية للهاتف.',
+  ].join('\n');
+}
+
+function loadCanvasImage(src: string): Promise<HTMLImageElement | null> {
+  return new Promise((resolve) => {
+    const img = new Image();
+    img.crossOrigin = 'anonymous';
+    img.onload = () => resolve(img);
+    img.onerror = () => resolve(null);
+    img.src = src;
+  });
+}
+
+function drawRoundedRectPath(
+  ctx: CanvasRenderingContext2D,
+  x: number,
+  y: number,
+  w: number,
+  h: number,
+  r: number
+): void {
+  ctx.beginPath();
+  ctx.moveTo(x + r, y);
+  ctx.lineTo(x + w - r, y);
+  ctx.quadraticCurveTo(x + w, y, x + w, y + r);
+  ctx.lineTo(x + w, y + h - r);
+  ctx.quadraticCurveTo(x + w, y + h, x + w - r, y + h);
+  ctx.lineTo(x + r, y + h);
+  ctx.quadraticCurveTo(x, y + h, x, y + h - r);
+  ctx.lineTo(x, y + r);
+  ctx.quadraticCurveTo(x, y, x + r, y);
+  ctx.closePath();
+}
+
+export async function downloadWrappedLinkCoverPng({
+  url,
+  title,
+  subtitle,
+  fileSlug = 'cover',
+}: {
+  url: string;
+  title: string;
+  subtitle: string;
+  fileSlug?: string;
+}): Promise<void> {
+  if (typeof document === 'undefined') return;
+  const QRCode = (await import('qrcode')).default;
+
+  const width = 1200;
+  const height = 630;
+  const canvas = document.createElement('canvas');
+  canvas.width = width;
+  canvas.height = height;
+  const ctx = canvas.getContext('2d');
+  if (!ctx) return;
+
+  // Base deep slate gradient background
+  const bgGrad = ctx.createLinearGradient(0, 0, width, height);
+  bgGrad.addColorStop(0, '#020617');
+  bgGrad.addColorStop(0.55, '#0f172a');
+  bgGrad.addColorStop(1, '#064e3b');
+  ctx.fillStyle = bgGrad;
+  ctx.fillRect(0, 0, width, height);
+
+  // Overlay branded editorial cover artwork
+  const [coverImg, appIconImg] = await Promise.all([
+    loadCanvasImage('/app-share-cover.jpg'),
+    loadCanvasImage('/pwa-192x192.png'),
+  ]);
+
+  if (coverImg) {
+    ctx.save();
+    ctx.globalAlpha = 0.72;
+    ctx.drawImage(coverImg, 0, 0, width, height);
+    ctx.restore();
+  }
+
+  // Dark editorial readability gradient from right (RTL text side)
+  const overlayGrad = ctx.createLinearGradient(width, 0, 0, 0);
+  overlayGrad.addColorStop(0, 'rgba(2, 6, 23, 0.88)');
+  overlayGrad.addColorStop(0.6, 'rgba(15, 23, 42, 0.72)');
+  overlayGrad.addColorStop(1, 'rgba(2, 6, 23, 0.55)');
+  ctx.fillStyle = overlayGrad;
+  ctx.fillRect(0, 0, width, height);
+
+  // Subtle inner hairline frame
+  ctx.strokeStyle = 'rgba(255, 255, 255, 0.14)';
+  ctx.lineWidth = 2;
+  drawRoundedRectPath(ctx, 28, 28, width - 56, height - 56, 28);
+  ctx.stroke();
+
+  // Left-side QR card panel (330x400)
+  const qrPanelX = 72;
+  const qrPanelY = 115;
+  const qrPanelW = 320;
+  const qrPanelH = 400;
+
+  ctx.fillStyle = '#ffffff';
+  drawRoundedRectPath(ctx, qrPanelX, qrPanelY, qrPanelW, qrPanelH, 24);
+  ctx.fill();
+
+  const qrCanvas = document.createElement('canvas');
+  await QRCode.toCanvas(qrCanvas, url, {
+    width: 268,
+    margin: 1,
+    errorCorrectionLevel: 'M',
+    color: { dark: '#0f172a', light: '#ffffff' },
+  });
+
+  ctx.drawImage(qrCanvas, qrPanelX + 26, qrPanelY + 26, 268, 268);
+
+  ctx.textAlign = 'center';
+  ctx.direction = 'rtl';
+  ctx.fillStyle = '#0f172a';
+  ctx.font = 'bold 20px Cairo, Tajawal, sans-serif';
+  ctx.fillText('امسح للفتح أو التثبيت الفوري', qrPanelX + qrPanelW / 2, qrPanelY + 334);
+
+  ctx.fillStyle = '#059669';
+  ctx.font = 'bold 16px monospace';
+  ctx.fillText(`Injaz Web · ${APP_RELEASE_TAG}`, qrPanelX + qrPanelW / 2, qrPanelY + 368);
+
+  // Right-side RTL editorial branding & title
+  const rightAnchorX = width - 78;
+
+  // App icon square at top-right
+  const iconSize = 84;
+  const iconX = rightAnchorX - iconSize;
+  const iconY = 90;
+  ctx.save();
+  drawRoundedRectPath(ctx, iconX, iconY, iconSize, iconSize, 20);
+  ctx.clip();
+  if (appIconImg) {
+    ctx.drawImage(appIconImg, iconX, iconY, iconSize, iconSize);
+  } else {
+    ctx.fillStyle = '#059669';
+    ctx.fillRect(iconX, iconY, iconSize, iconSize);
+  }
+  ctx.restore();
+  ctx.strokeStyle = 'rgba(255, 255, 255, 0.25)';
+  ctx.lineWidth = 2;
+  drawRoundedRectPath(ctx, iconX, iconY, iconSize, iconSize, 20);
+  ctx.stroke();
+
+  // Brand tag next to icon
+  ctx.textAlign = 'right';
+  ctx.fillStyle = '#34d399';
+  ctx.font = 'bold 20px Cairo, Tajawal, sans-serif';
+  ctx.fillText(`منظومة إنجـــاز · العاصمة  ·  ${APP_RELEASE_TAG}`, rightAnchorX - iconSize - 22, 126);
+
+  ctx.fillStyle = '#cbd5e1';
+  ctx.font = '600 17px Cairo, Tajawal, sans-serif';
+  ctx.fillText('بطاقة رابط التطبيق الرسمي المعتمد', rightAnchorX - iconSize - 22, 158);
+
+  // Main Cover Title (wrapped up to 2 lines cleanly)
+  const cleanTitle = title.trim() || 'إنجـــاز | بوابة المهام والدوام والخدمات';
+  ctx.fillStyle = '#ffffff';
+  ctx.font = '800 40px Cairo, Tajawal, sans-serif';
+  const maxTextWidth = 680;
+  const titleWords = cleanTitle.split(/\s+/);
+  const titleLines: string[] = [];
+  let lineBuf = '';
+  for (const word of titleWords) {
+    const test = lineBuf ? `${lineBuf} ${word}` : word;
+    if (ctx.measureText(test).width > maxTextWidth && lineBuf) {
+      titleLines.push(lineBuf);
+      lineBuf = word;
+    } else {
+      lineBuf = test;
+    }
+  }
+  if (lineBuf) titleLines.push(lineBuf);
+
+  let cursorY = 250;
+  for (const line of titleLines.slice(0, 2)) {
+    ctx.fillText(line, rightAnchorX, cursorY);
+    cursorY += 54;
+  }
+
+  // Subtitle (wrapped up to 2 lines)
+  const cleanSubtitle =
+    subtitle.trim() || 'متابعة بصمة الدوام المرن، الاستئذانات، الرزنامة الدراسية، والنشرات الرسمية';
+  ctx.fillStyle = '#cbd5e1';
+  ctx.font = '500 23px Cairo, Tajawal, sans-serif';
+  const subWords = cleanSubtitle.split(/\s+/);
+  const subLines: string[] = [];
+  let subBuf = '';
+  for (const word of subWords) {
+    const test = subBuf ? `${subBuf} ${word}` : word;
+    if (ctx.measureText(test).width > maxTextWidth && subBuf) {
+      subLines.push(subBuf);
+      subBuf = word;
+    } else {
+      subBuf = test;
+    }
+  }
+  if (subBuf) subLines.push(subBuf);
+
+  cursorY += 14;
+  for (const line of subLines.slice(0, 2)) {
+    ctx.fillText(line, rightAnchorX, cursorY);
+    cursorY += 38;
+  }
+
+  // Bottom URL bar on the right side
+  const urlBarW = 680;
+  const urlBarH = 58;
+  const urlBarX = rightAnchorX - urlBarW;
+  const urlBarY = 456;
+
+  ctx.fillStyle = 'rgba(15, 23, 42, 0.78)';
+  drawRoundedRectPath(ctx, urlBarX, urlBarY, urlBarW, urlBarH, 14);
+  ctx.fill();
+  ctx.strokeStyle = 'rgba(52, 211, 153, 0.45)';
+  ctx.lineWidth = 1.5;
+  ctx.stroke();
+
+  ctx.direction = 'ltr';
+  ctx.textAlign = 'left';
+  ctx.fillStyle = '#6ee7b7';
+  ctx.font = 'bold 18px monospace';
+  const shortDomain = url.replace(/^https?:\/\//, '');
+  const displayUrl = shortDomain.length > 56 ? `${shortDomain.slice(0, 53)}...` : shortDomain;
+  ctx.fillText(displayUrl, urlBarX + 20, urlBarY + 36);
+
+  const dataUrl = canvas.toDataURL('image/png');
+  const link = document.createElement('a');
+  link.href = dataUrl;
+  link.download = `injaz-link-cover-${fileSlug}.png`;
+  document.body.appendChild(link);
+  link.click();
+  document.body.removeChild(link);
+}
+

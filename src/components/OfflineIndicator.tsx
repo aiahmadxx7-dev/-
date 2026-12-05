@@ -5,8 +5,10 @@
 
 import React, { useEffect, useState } from 'react';
 import { WifiOff } from 'lucide-react';
+import { useLanguage } from '../i18n/LanguageContext.tsx';
 
 export const OfflineIndicator: React.FC = () => {
+  const { dir, t } = useLanguage();
   const [isOnline, setIsOnline] = useState<boolean>(
     typeof navigator !== 'undefined' ? navigator.onLine : true
   );
@@ -30,11 +32,16 @@ export const OfflineIndicator: React.FC = () => {
     <div
       role="status"
       aria-live="polite"
-      dir="rtl"
-      className="fixed bottom-20 left-4 z-[85] flex items-center gap-2 rounded-xl bg-amber-600 px-3.5 py-2 text-xs font-bold text-white shadow-lg border border-amber-400/50"
+      dir={dir}
+      className="fixed bottom-20 start-4 z-[85] flex items-center gap-2 rounded-xl bg-amber-600 px-3.5 py-2 text-xs font-bold text-white shadow-lg border border-amber-400/50"
     >
       <WifiOff className="w-3.5 h-3.5 shrink-0" />
-      <span>وضع عدم الاتصال — يتم استخدام البيانات المحفوظة</span>
+      <span>
+        {t(
+          'وضع عدم الاتصال — يتم استخدام البيانات المحفوظة',
+          'Offline Mode — Using locally saved data'
+        )}
+      </span>
     </div>
   );
 };

@@ -23,6 +23,9 @@ import {
   AlertCircle,
   Home,
   DownloadCloud,
+  MonitorDown,
+  Smartphone,
+  Image as ImageIcon,
 } from 'lucide-react';
 import { SchoolStageType, UserProfile } from '../types.ts';
 import {
@@ -33,11 +36,16 @@ import {
   buildAppDeepLink,
   buildQuickShareWebLink,
   buildQuickWhatsAppShareMessage,
+  buildPackagedWhatsAppMessage,
   buildWhatsAppInviteMessage,
   buildWhatsAppShareHref,
   downloadBrandedQrPng,
+  downloadWrappedLinkCoverPng,
+  downloadDirectDesktopShortcut,
   generateQrDataUrl,
   isCustomOfficialWebUrlActive,
+  isRedirectWrapperUrl,
+  normalizeValidWebUrl,
   persistOfficialWebUrlOnServer,
   resetOfficialWebUrlOnServer,
   useOfficialWebUrl,
@@ -52,6 +60,7 @@ interface ShareWebLinkModalProps {
   initialTarget?: AppDeepLinkTarget;
   initialStage?: SchoolStageType;
   onUpdateApp?: () => void;
+  onOpenInstallModal?: () => void;
   isUpdatingApp?: boolean;
   canManageOfficialWebUrl?: boolean;
   activeUser?: UserProfile | null;
@@ -64,6 +73,7 @@ export const ShareWebLinkModal: React.FC<ShareWebLinkModalProps> = ({
   initialTarget = 'home',
   initialStage = 'متوسط',
   onUpdateApp,
+  onOpenInstallModal,
   isUpdatingApp = false,
   canManageOfficialWebUrl = false,
   activeUser = null,
@@ -85,6 +95,23 @@ export const ShareWebLinkModal: React.FC<ShareWebLinkModalProps> = ({
   const [urlFeedback, setUrlFeedback] = useState<{ type: 'success' | 'error'; text: string } | null>(
     null
   );
+  const [showUnwrapTool, setShowUnwrapTool] = useState<boolean>(false);
+  const [wrappedInput, setWrappedInput] = useState<string>('');
+  const [copiedCleanedUrl, setCopiedCleanedUrl] = useState<boolean>(false);
+  const [generatedLinkCode, setGeneratedLinkCode] = useState<string>('');
+  const [coverTitle, setCoverTitle] = useState<string>('إنجـــاز | بوابة المهام والدوام والخدمات');
+  const [coverSubtitle, setCoverSubtitle] = useState<string>(
+    'بصمة الدوام المرن، الاستئذانات، الرزنامة الدراسية، والنشرات الرسمية بالعاصمة'
+  );
+  const [isEditingCoverText, setIsEditingCoverText] = useState<boolean>(false);
+  const [isDownloadingCover, setIsDownloadingCover] = useState<boolean>(false);
+  const [downloadedCoverNotice, setDownloadedCoverNotice] = useState<boolean>(false);
+  const [copiedPackagedMessage, setCopiedPackagedMessage] = useState<boolean>(false);
+
+  const cleanedCustomInputUrl = useMemo(() => {
+    if (!wrappedInput.trim()) return '';
+    return normalizeValidWebUrl(wrappedInput) || '';
+  }, [wrappedInput]);
 
   useEffect(() => {
     if (isOpen) {
@@ -97,6 +124,10 @@ export const ShareWebLinkModal: React.FC<ShareWebLinkModalProps> = ({
       setOfficialUrlDraft(officialWebUrl);
       setIsEditingOfficialUrl(false);
       setUrlFeedback(null);
+      setShowUnwrapTool(false);
+      setWrappedInput('');
+      setCopiedCleanedUrl(false);
+      setGeneratedLinkCode('');
     }
   }, [isOpen, initialMode, initialTarget, initialStage, officialWebUrl]);
 
@@ -114,6 +145,7 @@ export const ShareWebLinkModal: React.FC<ShareWebLinkModalProps> = ({
     if (!canManageOfficialWebUrl || isSavingOfficialUrl) return;
     setUrlFeedback(null);
     setIsSavingOfficialUrl(true);
+    const hadRedirectWrapper = isRedirectWrapperUrl(officialUrlDraft);
     try {
       const result = await persistOfficialWebUrlOnServer(officialUrlDraft, {
         civilId: activeUser?.civilId,
@@ -131,7 +163,9 @@ export const ShareWebLinkModal: React.FC<ShareWebLinkModalProps> = ({
       setIsEditingOfficialUrl(false);
       setUrlFeedback({
         type: 'success',
-        text: 'تم تحديث رابط التطبيق ويب الرسمي وتعميمه تلقائياً على جميع الروابط ورمز QR وواتساب والتثبيت.',
+        text: hadRedirectWrapper
+          ? 'تمت إزالة تحويل جوجل (Redirect Notice) تلقائياً وحفظ الرابط المباشر النظيف وتعميمه فوراً.'
+          : 'تم تحديث رابط التطبيق ويب الرسمي وتعميمه تلقائياً على جميع الروابط ورمز QR وواتساب والتثبيت.',
       });
     } finally {
       setIsSavingOfficialUrl(false);
@@ -159,19 +193,59 @@ export const ShareWebLinkModal: React.FC<ShareWebLinkModalProps> = ({
     }
   };
 
-  const activeDeepLink = useMemo(() => {
-    if (linkMode === 'quick') {
-      return buildQuickShareWebLink({
-        baseUrl,
-        linkType: quickLinkType,
-      });
+  const baseDirectDisplayUrl = useMemo(() => {
+    if (!generatedLinkCode) return officialWebUrl;
+    try {
+      const parsed = new URL(officialWebUrl);
+      parsed.searchParams.set('v', APP_RELEASE_TAG.replace(/^v/i, ''));
+      parsed.searchParams.set('ref', generatedLinkCode);
+      return parsed.toString();
+    } catch {
+      return `${officialWebUrl}?v=${APP_RELEASE_TAG.replace(/^v/i, '')}&ref=${generatedLinkCode}`;
     }
-    return buildAppDeepLink({
-      baseUrl,
-      target: selectedTarget,
-      stage: activeDest.supportsStage ? selectedStage : undefined,
+  }, [officialWebUrl, generatedLinkCode]);
+
+  const handleGenerateNewLink = () => {
+    const alphabet = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+    const bytes = new Uint8Array(6);
+    if (typeof window !== 'undefined' && window.crypto?.getRandomValues) {
+      window.crypto.getRandomValues(bytes);
+    } else {
+      for (let i = 0; i < bytes.length; i += 1) {
+        bytes[i] = Math.floor(Math.random() * 256);
+      }
+    }
+    const code = Array.from(bytes, (b) => alphabet[b % alphabet.length]).join('');
+    setGeneratedLinkCode(code);
+    setCopiedUrl(false);
+    setUrlFeedback({
+      type: 'success',
+      text: `تم إنشاء رابط مشاركة جديد ومحدث (${code}) وتحديث رمز QR ودعوة الواتساب فوراً.`,
     });
-  }, [linkMode, baseUrl, quickLinkType, selectedTarget, activeDest.supportsStage, selectedStage]);
+  };
+
+  const activeDeepLink = useMemo(() => {
+    const rawLink =
+      linkMode === 'quick'
+        ? buildQuickShareWebLink({
+            baseUrl,
+            linkType: quickLinkType,
+          })
+        : buildAppDeepLink({
+            baseUrl,
+            target: selectedTarget,
+            stage: activeDest.supportsStage ? selectedStage : undefined,
+          });
+    if (!generatedLinkCode) return rawLink;
+    try {
+      const parsed = new URL(rawLink);
+      parsed.searchParams.set('v', APP_RELEASE_TAG.replace(/^v/i, ''));
+      parsed.searchParams.set('ref', generatedLinkCode);
+      return parsed.toString();
+    } catch {
+      return rawLink;
+    }
+  }, [linkMode, baseUrl, quickLinkType, selectedTarget, activeDest.supportsStage, selectedStage, generatedLinkCode]);
 
   const activeLinkTitle =
     linkMode === 'quick'
@@ -267,6 +341,37 @@ export const ShareWebLinkModal: React.FC<ShareWebLinkModalProps> = ({
     }
   };
 
+  const packagedWhatsAppMessage = buildPackagedWhatsAppMessage({
+    title: coverTitle,
+    subtitle: coverSubtitle,
+    url: activeDeepLink,
+  });
+
+  const handleDownloadWrappedCover = async () => {
+    setIsDownloadingCover(true);
+    try {
+      await downloadWrappedLinkCoverPng({
+        url: activeDeepLink,
+        title: coverTitle,
+        subtitle: coverSubtitle,
+        fileSlug: linkMode === 'quick' ? quickLinkType : selectedTarget,
+      });
+      setDownloadedCoverNotice(true);
+      setTimeout(() => setDownloadedCoverNotice(false), 2600);
+    } finally {
+      setIsDownloadingCover(false);
+    }
+  };
+
+  const handleCopyPackagedLink = () => {
+    if (typeof navigator !== 'undefined' && navigator.clipboard) {
+      void navigator.clipboard.writeText(packagedWhatsAppMessage).then(() => {
+        setCopiedPackagedMessage(true);
+        setTimeout(() => setCopiedPackagedMessage(false), 2200);
+      });
+    }
+  };
+
   const supportsNativeShare =
     typeof navigator !== 'undefined' && typeof navigator.share === 'function';
 
@@ -328,6 +433,303 @@ export const ShareWebLinkModal: React.FC<ShareWebLinkModalProps> = ({
 
         {/* Scrollable Content */}
         <div className="p-4 sm:p-5 overflow-y-auto space-y-4">
+          {/* Direct Unwrapped App Link Creator & Anti-Redirect-Notice Card */}
+          <div className="p-3.5 rounded-2xl bg-emerald-50/75 dark:bg-emerald-950/30 border border-emerald-200 dark:border-emerald-800/80 space-y-3">
+            <div className="space-y-1">
+              <p className="text-xs font-bold text-slate-900 dark:text-white flex items-center gap-1.5">
+                <ShieldCheck className="w-4 h-4 text-emerald-600 dark:text-emerald-400 shrink-0" />
+                <span>الرابط المباشر للتطبيق (بدون تغليف وبدون Redirect Notice)</span>
+              </p>
+              <p className="text-[11px] text-slate-600 dark:text-slate-300 leading-relaxed">
+                هذا هو الرابط المباشر الصافي الجاهز للإرسال لأي صديق، ويفتح التطبيق فوراً دون المرور عبر{' '}
+                <span dir="ltr" className="font-mono font-bold text-slate-800 dark:text-slate-100">
+                  google.com/url
+                </span>
+                . لمستخدمي الآيفون: يُفضّل فتحه مباشرة في متصفح <strong>Safari</strong> (وليس داخل واتساب) لتفادي رسالة حظر الكوكيز.
+              </p>
+            </div>
+
+            {/* Pure Direct URL Bar */}
+            <div className="flex items-center gap-2 p-1.5 rounded-xl bg-white dark:bg-slate-900 border border-emerald-300 dark:border-emerald-700">
+              <input
+                type="text"
+                readOnly
+                dir="ltr"
+                value={baseDirectDisplayUrl}
+                aria-label="الرابط المباشر الصافي للتطبيق"
+                className="flex-1 bg-transparent text-xs font-mono font-bold tabular-nums text-emerald-800 dark:text-emerald-300 px-2 py-1 outline-none select-all truncate text-left"
+              />
+              <button
+                type="button"
+                onClick={() => {
+                  if (typeof navigator !== 'undefined' && navigator.clipboard) {
+                    void navigator.clipboard.writeText(baseDirectDisplayUrl).then(() => {
+                      setCopiedUrl(true);
+                      setTimeout(() => setCopiedUrl(false), 2200);
+                    });
+                  }
+                }}
+                className="px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold flex items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap shrink-0"
+              >
+                {copiedUrl ? <Check className="w-3.5 h-3.5" /> : <Copy className="w-3.5 h-3.5" />}
+                <span>{copiedUrl ? 'تم النسخ' : 'نسخ الرابط المباشر'}</span>
+              </button>
+            </div>
+
+            <div className="flex items-center gap-2 flex-wrap">
+              <button
+                type="button"
+                onClick={handleGenerateNewLink}
+                className="px-3 py-1.5 rounded-lg bg-slate-900 hover:bg-slate-800 dark:bg-slate-100 dark:hover:bg-white text-white dark:text-slate-900 text-xs font-bold flex items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap"
+              >
+                <RefreshCw className="w-3.5 h-3.5" />
+                <span>إنشاء رابط جديد</span>
+              </button>
+
+              <a
+                href={buildWhatsAppShareHref(baseDirectDisplayUrl)}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="px-3 py-1.5 rounded-lg bg-emerald-700 hover:bg-emerald-600 text-white text-xs font-bold flex items-center gap-1.5 transition-colors whitespace-nowrap"
+              >
+                <MessageCircle className="w-3.5 h-3.5" />
+                <span>إرسال الرابط المباشر بالواتساب</span>
+              </a>
+
+              {onOpenInstallModal && (
+                <button
+                  type="button"
+                  onClick={onOpenInstallModal}
+                  className="px-3 py-1.5 rounded-lg bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 hover:border-emerald-500 text-slate-800 dark:text-slate-100 text-xs font-bold flex items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap"
+                >
+                  <Smartphone className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400" />
+                  <span>تثبيت أيقونة مباشرة</span>
+                </button>
+              )}
+
+              <button
+                type="button"
+                onClick={() => downloadDirectDesktopShortcut(baseDirectDisplayUrl)}
+                className="px-3 py-1.5 rounded-lg bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 hover:border-emerald-500 text-slate-800 dark:text-slate-100 text-xs font-bold flex items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap"
+              >
+                <MonitorDown className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400" />
+                <span>اختصار سطح المكتب</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => setShowUnwrapTool((prev) => !prev)}
+                className="px-3 py-1.5 rounded-lg bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 hover:border-emerald-500 text-slate-700 dark:text-slate-200 text-xs font-bold flex items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap"
+              >
+                <Link className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400" />
+                <span>{showUnwrapTool ? 'إخفاء أداة التنظيف' : 'تنظيف رابط مغلّف'}</span>
+              </button>
+            </div>
+
+            {/* Optional Paste-to-Unwrap Cleaner for any google.com/url link */}
+            {showUnwrapTool && (
+              <div className="pt-2 border-t border-emerald-200/80 dark:border-emerald-800/60 space-y-2">
+                <label className="text-[11px] font-bold text-slate-700 dark:text-slate-200 block">
+                  الصق أي رابط مغلّف (مثل google.com/url?...) لاستخراج الرابط المباشر الصافي فوراً:
+                </label>
+                <input
+                  type="url"
+                  dir="ltr"
+                  value={wrappedInput}
+                  onChange={(e) => {
+                    setWrappedInput(e.target.value);
+                    setCopiedCleanedUrl(false);
+                  }}
+                  placeholder="https://www.google.com/url?sa=E&q=https%3A%2F%2F..."
+                  className="w-full px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-mono text-slate-800 dark:text-slate-100 text-left focus:outline-none focus:ring-2 focus:ring-emerald-500/40"
+                />
+                {cleanedCustomInputUrl && (
+                  <div className="flex items-center gap-2 p-2 rounded-xl bg-white dark:bg-slate-900 border border-emerald-300 dark:border-emerald-700">
+                    <span
+                      dir="ltr"
+                      className="flex-1 text-xs font-mono font-bold text-emerald-700 dark:text-emerald-300 truncate text-left"
+                    >
+                      {cleanedCustomInputUrl}
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        if (typeof navigator !== 'undefined' && navigator.clipboard) {
+                          void navigator.clipboard.writeText(cleanedCustomInputUrl).then(() => {
+                            setCopiedCleanedUrl(true);
+                            setTimeout(() => setCopiedCleanedUrl(false), 2200);
+                          });
+                        }
+                      }}
+                      className="px-2.5 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-[11px] font-bold flex items-center gap-1 cursor-pointer whitespace-nowrap shrink-0"
+                    >
+                      {copiedCleanedUrl ? <Check className="w-3.5 h-3.5" /> : <Copy className="w-3.5 h-3.5" />}
+                      <span>{copiedCleanedUrl ? 'تم النسخ' : 'نسخ النظيف'}</span>
+                    </button>
+                  </div>
+                )}
+              </div>
+            )}
+          </div>
+
+          {/* Branded Link Packaging & Rich Social Cover Preview Card (تغليف الرابط) */}
+          <div className="rounded-2xl bg-slate-50 dark:bg-slate-800/40 border border-slate-200 dark:border-slate-800 overflow-hidden">
+            <div className="px-4 py-3 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between gap-2 flex-wrap">
+              <div>
+                <p className="text-xs font-bold text-slate-900 dark:text-white flex items-center gap-1.5">
+                  <ImageIcon className="w-4 h-4 text-emerald-600 dark:text-emerald-400 shrink-0" />
+                  <span>تغليف الرابط وبطاقة الغلاف للمشاركة (WhatsApp · Telegram · QR)</span>
+                </p>
+                <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">
+                  يظهر الرابط تلقائياً بغلاف رسمي عند إرساله، كما يمكنك تحميل بطاقة التغليف كصورة مع رمز QR
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setIsEditingCoverText((prev) => !prev)}
+                className="px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-700 dark:text-slate-200 text-[11px] font-bold flex items-center gap-1 transition-colors cursor-pointer whitespace-nowrap"
+              >
+                <Pencil className="w-3 h-3" />
+                <span>{isEditingCoverText ? 'إخفاء التخصيص' : 'تخصيص نص الغلاف'}</span>
+              </button>
+            </div>
+
+            <div className="p-4 space-y-3.5">
+              {/* Live Executive Link Cover Preview */}
+              <div className="relative rounded-xl overflow-hidden border border-slate-800 bg-slate-900 text-white">
+                <img
+                  src="/app-share-cover.jpg"
+                  alt="غلاف رابط تطبيق إنجاز"
+                  className="absolute inset-0 w-full h-full object-cover opacity-55"
+                />
+                <div
+                  aria-hidden="true"
+                  className="absolute inset-0 bg-gradient-to-l from-slate-950/90 via-slate-900/75 to-slate-950/60"
+                />
+
+                <div className="relative z-10 p-4 flex flex-col sm:flex-row items-stretch sm:items-center justify-between gap-4">
+                  <div className="space-y-2 min-w-0 flex-1">
+                    <div className="flex items-center gap-2.5">
+                      <img
+                        src="/pwa-192x192.png"
+                        alt="أيقونة إنجاز"
+                        className="w-10 h-10 rounded-xl border border-white/20 object-cover shrink-0 bg-emerald-700"
+                      />
+                      <div className="min-w-0">
+                        <p className="text-[11px] font-bold text-emerald-300 font-mono tabular-nums">
+                          إنجـــاز · العاصمة · {APP_RELEASE_TAG}
+                        </p>
+                        <p className="text-[10.5px] text-slate-300 truncate">
+                          بطاقة رابط التطبيق المغلّف رسمياً
+                        </p>
+                      </div>
+                    </div>
+
+                    <h3 className="text-sm sm:text-base font-black text-white leading-snug">
+                      {coverTitle}
+                    </h3>
+                    <p className="text-[11px] text-slate-200/90 leading-relaxed line-clamp-2">
+                      {coverSubtitle}
+                    </p>
+                    <p
+                      dir="ltr"
+                      className="text-[10.5px] font-mono text-emerald-300 truncate text-left pt-0.5"
+                    >
+                      {activeDeepLink.replace(/^https?:\/\//, '')}
+                    </p>
+                  </div>
+
+                  {/* Mini Embedded QR Preview */}
+                  <div className="self-center sm:self-auto bg-white p-2 rounded-xl border border-white/20 w-24 h-24 flex items-center justify-center shrink-0">
+                    {qrDataUrl ? (
+                      <img
+                        src={qrDataUrl}
+                        alt="رمز QR داخل الغلاف"
+                        className="w-full h-full object-contain"
+                      />
+                    ) : (
+                      <QrCode className="w-8 h-8 text-slate-300" />
+                    )}
+                  </div>
+                </div>
+              </div>
+
+              {/* Optional Cover Title & Subtitle Editor */}
+              {isEditingCoverText && (
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                  <div>
+                    <label className="text-[11px] font-bold text-slate-700 dark:text-slate-300 block mb-1">
+                      عنوان التغليف:
+                    </label>
+                    <input
+                      type="text"
+                      value={coverTitle}
+                      onChange={(e) => setCoverTitle(e.target.value)}
+                      className="w-full px-3 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs text-slate-900 dark:text-white focus:outline-none focus:border-emerald-500"
+                    />
+                  </div>
+                  <div>
+                    <label className="text-[11px] font-bold text-slate-700 dark:text-slate-300 block mb-1">
+                      وصف التغليف المختصر:
+                    </label>
+                    <input
+                      type="text"
+                      value={coverSubtitle}
+                      onChange={(e) => setCoverSubtitle(e.target.value)}
+                      className="w-full px-3 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs text-slate-900 dark:text-white focus:outline-none focus:border-emerald-500"
+                    />
+                  </div>
+                </div>
+              )}
+
+              {/* Branded Cover Export & Share Actions */}
+              <div className="flex items-center gap-2 flex-wrap">
+                <button
+                  type="button"
+                  disabled={isDownloadingCover}
+                  onClick={() => void handleDownloadWrappedCover()}
+                  className="px-3.5 py-2 rounded-xl bg-slate-900 hover:bg-slate-800 dark:bg-emerald-600 dark:hover:bg-emerald-500 text-white text-xs font-bold flex items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap disabled:opacity-60"
+                >
+                  {downloadedCoverNotice ? (
+                    <Check className="w-3.5 h-3.5" />
+                  ) : (
+                    <Download className="w-3.5 h-3.5" />
+                  )}
+                  <span>
+                    {downloadedCoverNotice
+                      ? 'تم حفظ بطاقة التغليف!'
+                      : isDownloadingCover
+                      ? 'جاري تجهيز البطاقة...'
+                      : 'تحميل بطاقة التغليف (PNG)'}
+                  </span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={handleCopyPackagedLink}
+                  className="px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-800 dark:text-slate-100 text-xs font-bold flex items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap"
+                >
+                  {copiedPackagedMessage ? (
+                    <Check className="w-3.5 h-3.5 text-emerald-600" />
+                  ) : (
+                    <Copy className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400" />
+                  )}
+                  <span>{copiedPackagedMessage ? 'تم نسخ الرابط المغلّف' : 'نسخ الرابط مع التغليف'}</span>
+                </button>
+
+                <a
+                  href={buildWhatsAppShareHref(packagedWhatsAppMessage)}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="px-3 py-2 rounded-xl bg-emerald-700 hover:bg-emerald-600 text-white text-xs font-bold flex items-center gap-1.5 transition-colors whitespace-nowrap"
+                >
+                  <MessageCircle className="w-3.5 h-3.5" />
+                  <span>مشاركة مع التغليف بالواتساب</span>
+                </a>
+              </div>
+            </div>
+          </div>
+
           {/* Admin-Only Official Web Link Editor & Reset Controls */}
           {canManageOfficialWebUrl && (
             <div className="p-3.5 rounded-2xl bg-emerald-50/70 dark:bg-emerald-950/30 border border-emerald-200 dark:border-emerald-800/80 space-y-2.5">
